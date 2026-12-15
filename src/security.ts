@@ -10,6 +10,13 @@ export class SafeError extends Error {}
 export class AuthError extends SafeError {
   constructor() { super('未登录或会话失效，请在本机终端运行 npm run signin。') }
 }
+export const isolatedDirectory=(path:string)=>/(?:^|[\\/])#!sandbox(?:[.\\/]|$)/i.test(path)
+// 隔离任务的 LOCALAPPDATA 可能指向临时目录。目录缺失无法证明真实会话失效。
+export function missingSession(path:string) {
+  if (isolatedDirectory(path))
+    return new SafeError('当前任务使用隔离的本地数据目录，无法判断学习通登录状态。请通过已连接电脑上的 MCP 或获准的本机查询验证，不要重复登录。')
+  return new SafeError('当前运行环境未找到学习通会话。请先核对本机 Windows 用户和运行环境，确认未登录后再运行 npm run signin。')
+}
 export function message(e: unknown) {
   return e instanceof SafeError ? e.message : '请求未完成，请检查网络和本机登录，或稍后重试。'
 }
@@ -84,7 +91,7 @@ export async function openSession(path = sessionPath()) {
   let bytes: Buffer
   try { bytes = await readFile(path) }
   catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') throw new AuthError()
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') throw missingSession(path)
     throw new SafeError('无法读取本机加密会话。')
   }
   const clear = crypt(bytes,'Unprotect')

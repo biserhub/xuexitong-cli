@@ -1,7 +1,7 @@
 import { open, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { z } from 'zod'
-import { AuthError, readProtected, SafeError, sessionPath, writeProtected } from './security.ts'
+import { missingSession, readProtected, SafeError, sessionPath, writeProtected } from './security.ts'
 import { readRoster, type Roster } from './term.ts'
 
 export const minute=60_000
@@ -82,7 +82,7 @@ export async function withLock<T>(run:()=>Promise<T>,path=cachePath()) {
   let handle
   try {handle=await acquire()}
   catch(e) {
-    if ((e as NodeJS.ErrnoException).code==='ENOENT') throw new AuthError()
+    if ((e as NodeJS.ErrnoException).code==='ENOENT') throw missingSession(path)
     if ((e as NodeJS.ErrnoException).code!=='EEXIST' || Date.now()-(await stat(lock)).mtimeMs<10*minute)
       throw new SafeError('本机缓存正被使用或不可写，请稍后重试。')
     await rm(lock)

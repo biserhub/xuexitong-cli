@@ -292,7 +292,7 @@ export const tools = {
     const [c] = await select(s,a.course,true)
     return singleHomework(s,c,a.index,a.refresh)
   }),
-  get_homework_deadlines:tool('默认本学期。只查未交列表传 include_deadlines=false，不查详情。仅在确认解除限制后传 resume=true。refresh 强制更新。',z.strictObject({
+  get_homework_deadlines:tool('默认本学期。只查未交清单只传 include_deadlines=false。offline=true 须注明是离线记录和 oldestListAsOf。仅在确认解除限制后传 resume=true。refresh 强制更新。',z.strictObject({
     course:course.optional(),course_names,scope:scope.default('current'),refresh,
     resume:z.boolean().default(false),include_deadlines:z.boolean().default(true),
     horizon_days:z.number().int().min(1).max(365).default(90)

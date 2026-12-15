@@ -9,6 +9,8 @@ import { School, endpoints, type Transport } from '../src/http.ts'
 import { courseKey, fromRoster, matchTerm, period, saveRoster } from '../src/term.ts'
 import { deadlines, tools } from '../src/study.ts'
 import { readProtected } from '../src/security.ts'
+import { refreshSnapshot } from '../src/refresh.ts'
+import { offlineResult } from '../src/offline.ts'
 
 const now=Date.parse('2026-12-15T20:00+08:00')
 const courses=['课程甲','课程乙','课程丙'].map((name,i)=>({name,courseid:String(i+1),clazzid:'8',cpi:'100',teacher:''}))
@@ -32,6 +34,57 @@ function school(extra:Transport,cache=new StudyCache()) {
   return {s,seen}
 }
 const config={scope:'current' as const,include_deadlines:false}
+test('定时刷新未设置名单、过期名单或中断未解除时零请求',async()=>{
+  const {s,seen}=school(async()=>ok('暂无作业'))
+  assert.equal(await refreshSnapshot(s,now),'roster')
+  s.cache.roster={period:'2024-1',keys:[courseKey(courses[1])]}
+  assert.equal(await refreshSnapshot(s,now),'roster')
+  s.cache.roster.period=period(now)
+  s.cache.data.checkpoint={at:now,reason:'需要验证',scope:'a'.repeat(64),done:[]}
+  assert.equal(await refreshSnapshot(s,now),'paused')
+  assert.deepEqual(seen,[])
+})
+test('课程目录先触发人工验证时也会暂停，后续调度不继续发请求',async()=>{
+  let count=0
+  const s=new School(new CookieJar(),async()=>{count++;return limit})
+  s.cache.roster={period:period(now),keys:[courseKey(courses[0])]}
+  assert.equal(await refreshSnapshot(s,now),'paused')
+  assert.equal(await refreshSnapshot(s,now+hour),'paused')
+  assert.equal(count,1)
+})
+test('定时刷新只查询指定课程列表，遇到异常保留上份完整快照',{skip:process.platform!=='win32'},async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'dot-refresh-'))
+  t.after(()=>rm(dir,{recursive:true,force:true}))
+  const file=join(dir,'snapshot.dpapi')
+  const ids:string[]=[]
+  let response=ok(row(1))
+  const {s,seen}=school(async u=>{
+    ids.push(u.searchParams.get('courseId')!)
+    return response
+  })
+  s.cache.roster={period:period(now),keys:[courseKey(courses[1])]}
+  assert.equal(await refreshSnapshot(s,now,file),'updated')
+  const first=await offlineResult(file,now)
+  assert.equal(first.assignments.length,1)
+  assert.equal(first.assignments[0].course,'课程乙')
+  assert.equal(await refreshSnapshot(s,now+minute,file),'updated')
+  assert.deepEqual(ids,['2'])
+  assert.equal((await offlineResult(file,now+minute)).oldestListAsOf,first.oldestListAsOf)
+  response=ok('暂无作业')
+  assert.equal(await refreshSnapshot(s,now+hour,file),'updated')
+  assert.equal((await offlineResult(file,now+hour)).assignments.length,0)
+  const saved=await readFile(file)
+  response=ok('无法解析')
+  assert.equal(await refreshSnapshot(s,now+2*hour,file),'incomplete')
+  response=limit
+  assert.equal(await refreshSnapshot(s,now+3*hour,file),'paused')
+  const count=seen.length
+  assert.equal(await refreshSnapshot(s,now+4*hour,file),'paused')
+  assert.equal(seen.length,count)
+  assert.deepEqual(ids,['2','2','2','2'])
+  assert.deepEqual(await readFile(file),saved)
+})
+
 test('无课表、无名单，拒绝把空匹配当成没有作业或扩大范围',async()=>{
   const {s,seen}=school(async()=>ok('暂无作业'))
   const result=await deadlines(s,'',90,now,config)

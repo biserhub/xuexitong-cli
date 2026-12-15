@@ -3,7 +3,8 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
 import { School } from './http.ts'
-import { SafeError, openSession, message } from './security.ts'
+import { isolatedDirectory, sessionPath, SafeError, openSession, message } from './security.ts'
+import { allowOffline, clearOffline, offlineResult, publishOffline } from './offline.ts'
 import { StudyCache, withLock, rosterPath } from './cache.ts'
 import { explicit,saveRoster } from './term.ts'
 import { listCourses,tools } from './study.ts'
@@ -12,12 +13,19 @@ async function run(name:string, input:unknown) {
   if (!Object.hasOwn(tools,name)) throw new SafeError('不支持的工具。')
   const tool = tools[name as keyof typeof tools]
   if (!tool.schema.safeParse(input).success) throw new SafeError('请检查查询参数。')
+  const isolated=isolatedDirectory(sessionPath())
+  if (isolated && allowOffline(name,input))
+    return JSON.stringify({timezone:'Asia/Shanghai',data:await offlineResult()})
   const cached=['list_courses','list_homework','get_homework_detail','get_homework_deadlines','get_learning_progress'].includes(name)
   const execute=async()=>{
     const {jar,binding}=await openSession()
     const cache=cached ? await StudyCache.load(binding) : undefined
     const value=await tool.run(new School(jar,undefined,cache),input)
     if (cache) await cache.save()
+    if (!isolated && name==='get_homework_deadlines') {
+      try {await publishOffline(value)}
+      catch {console.error('未能更新离线清单，本次查询仍有效。')}
+    }
     return value
   }
   const value = cached ? await withLock(execute) : await execute()
@@ -54,11 +62,19 @@ async function serve() {
 async function main(args:string[]) {
   const [action, name, input] = args
   if (args.length===1 && action==='stdio') return serve()
+  if (args.length===1 && action==='refresh') {
+    const {refreshOnce,outcomes}=await import('./refresh.ts')
+    const outcome=await refreshOnce()
+    console.log(outcome)
+    process.exitCode=outcomes[outcome]
+    return
+  }
   if (action==='term' && args.length>1) {
     return withLock(async()=>{
       const {jar}=await openSession()
       const names=z.array(z.string().min(1).max(200)).min(1).max(60).parse(args.slice(1))
       const courses=explicit(await listCourses(new School(jar)),'',names)
+      await clearOffline()
       const roster=await saveRoster(rosterPath(),courses,Date.now())
       console.log('已保存本学期名单，共 '+roster.keys.length+' 门课。')
     })
@@ -73,6 +89,6 @@ async function main(args:string[]) {
     console.log(await run(name,params))
     return
   }
-  throw new SafeError('用法：node src/main.ts stdio | signin | signout | clear-cache | term 课程名... | query 工具名 [JSON参数]')
+  throw new SafeError('用法：node src/main.ts stdio | signin | signout | clear-cache | refresh | term 课程名... | query 工具名 [JSON参数]')
 }
 main(process.argv.slice(2)).catch(e=>{ console.error(message(e)); process.exitCode=1 })

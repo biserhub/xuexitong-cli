@@ -2,6 +2,7 @@ import { createCipheriv } from 'node:crypto'
 import { mkdir, rm } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { cachePath, withLock } from './cache.ts'
+import { clearOffline } from './offline.ts'
 import { createInterface } from 'node:readline/promises'
 import { Writable } from 'node:stream'
 import { CookieJar } from 'tough-cookie'
@@ -45,6 +46,7 @@ export async function terminal(action:'signin'|'signout'|'clear-cache') {
         await withLock(async()=>{
           await rm(cachePath(),{force:true})
           if (action==='signout') await rm(sessionPath(),{force:true})
+          await clearOffline()
         })
         console.log('已清除本机'+target+'。')
       }
@@ -62,6 +64,7 @@ export async function terminal(action:'signin'|'signout'|'clear-cache') {
       try {
         const count = (await listCourses(s)).length
         await withLock(async()=>{
+          await clearOffline()
           await saveSession(s.jar)
           await rm(cachePath(),{force:true})
         })

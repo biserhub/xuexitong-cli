@@ -10,6 +10,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { School, endpoints } from '../src/http.ts'
 import { loadSession, saveSession, records, restore, message } from '../src/security.ts'
 import { signIn } from '../src/signin.ts'
+import { withLock } from '../src/cache.ts'
 
 const base = 'https://mooc1.chaoxing.com/mooc-ans/mooc2/work/'
 const task = base+'task?enc=fake'
@@ -31,6 +32,19 @@ test('同名、主机限定、路径、HTTPS 和过期规则可往返',()=>{
   assert.equal(j.getCookieStringSync('http://i.chaoxing.com/test'),'')
   assert.throws(()=>restore([{...rows[0],domain:''}]))
   assert.throws(()=>restore({id:'old-plaintext'}))
+})
+
+test('隔离目录缺少缓存锁目录或会话均不误报登录失效，不泄露路径',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'dot-isolation-'))
+  t.after(()=>rm(dir,{recursive:true,force:true}))
+  const path=join(dir,'#!sandbox.private','XuexitongReadonly','session.dpapi')
+  for (const call of [()=>loadSession(path),()=>withLock(async()=>true,path)]) {
+    await assert.rejects(call,err=>{
+      assert.match(message(err),/隔离/)
+      assert.doesNotMatch(message(err),/private|signin|会话失效/)
+      return true
+    })
+  }
 })
 
 test('Windows DPAPI 往返、损坏密文拒绝加载',{skip:process.platform!=='win32'},async t=>{
