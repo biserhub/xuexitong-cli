@@ -14,10 +14,28 @@ npm run check
 npm test
 npm run signin
 node src/main.ts query list_courses
-node src/main.ts query get_homework_deadlines '{"horizon_days":7}'
+node src/main.ts query get_homework_deadlines '{"include_deadlines":false}'
 ~~~
 
 首次登录也可以双击「学习通登录.cmd」。手机号与密码只在本机交互终端中输入，输入时不回显。不要使用聊天、环境变量或命令行参数传密码。仅支持超星账号密码登录，学校单点登录和额外验证可能需要在学习通处理。已有兼容的加密会话可跳过登录。
+
+## 本学期与作业查询
+
+没有导入课表也能使用。先用 list_courses 查看完整显示名，在本机一次指定这学期需要查的课。再次设置会替换整份名单。下方是示例课名。
+
+~~~powershell
+npm run term -- "示例课甲" "示例课乙"
+node src/main.ts query list_courses '{"scope":"current"}'
+node src/main.ts query get_homework_deadlines '{"include_deadlines":false}'
+node src/main.ts query get_homework_deadlines '{"horizon_days":7}'
+~~~
+
+- 作业汇总默认 scope=current，优先使用本机名单。按北京时间每年 2 月和 8 月换学期，届时提示重新选择。没有名单时只匹配课程名里明确的学期标签，未匹配课程会单列，不会自动扫描全部。scope=timetable 才读取整学期课表辅助匹配，scope=all 显式查全部。list_courses 和 get_learning_progress 为兼容旧调用默认 all。
+- 指定 course 可以按单门课名或片段查。course_names 是一次性指定的完整显示名数组。两者不能同时使用，均优先于 scope。名单按课程、班级和校内个人标识组合的摘要匹配，课程顺序变动不会选错同名班级。
+- 只看未交清单传 include_deadlines=false。此时不查详情，不按日期截断，through 和 deadline 为空。默认包含截止日期，horizon_days 为未来天数，过期和截止未知的作业仍会保留。只需要某份详情可以用 get_homework_detail。
+- 课程目录与作业列表缓存 15 分钟。重新拉取列表时按稳定作业标识、标题和提交状态比对，复用 6 小时内的截止时间，未知时间最多复用 15 分钟。没有稳定标识时可能额外查一次。按当前时间重算是否逾期。老师改期、提交后需要立即核对，可以传 refresh=true。课表匹配缓存 12 小时。stats 列出本轮读取和复用次数，oldestListAsOf 与 previewAsOf 表示数据时间。
+- 作业汇总遇到人工验证会停止并记录已查课程。普通查询只返回已存结果，不能用 refresh 跳过中断。按平台提示完成验证后，沿用相同范围和参数，另传 resume=true。24 小时内可复用上一轮已完成课程的快照，之后按正常有效期重查。未核实课程和较早的时间戳要一起看。
+- 本地查询摘要由 Windows DPAPI 加密并绑定本次登录，位于 %LOCALAPPDATA%\XuexitongReadonly\homework-v1.dpapi。缓存不存页面、题干、答案、签名链接或 Cookie。重新登录或注销清除查询缓存。本机名单单独加密保存为 term-v1.dpapi。运行 npm run clear-cache 可手动清除查询缓存和中断记录，保留名单与登录。仅在终端交互确认后执行。
 
 ## 连接 Dot
 
@@ -39,21 +57,21 @@ enabled_tools = ["get_semester", "list_courses", "get_schedule", "list_homework"
 
 | 工具 | 输入 | 返回范围 |
 | --- | --- | --- |
-| list_courses | 无 | 课程显示名、教师，同名班级带序号 |
+| list_courses | scope、refresh | 课程显示名、教师，同名班级带序号 |
 | get_semester | 无 | 学年、学期、当前周、第一周日期、节次时间 |
 | get_schedule | week，默认 0 | 0 查学期，指定周次查具体日期 |
-| list_homework | course | 单课作业序号、标题、状态 |
-| get_homework_detail | course、index | 只读预览可见的时间、题量和满分 |
+| list_homework | course、refresh | 单课作业序号、标题、状态 |
+| get_homework_detail | course、index、refresh | 只读预览可见的时间、题量和满分 |
 | get_homework_questions | course、index、offset、limit | 可见题干、可识别选项、图片占位、已公布得分 |
 | list_mistakes | course、keyword | 本人错题集搜索首页，最多十题，不启动自测 |
 | get_grades | course、offset、limit、include_overall | 已批阅作业可见分数，按需另查公开总评 |
 | get_exam_scores | 无 | 本人考试列表中公布的数字分数 |
 | list_chapters | course、keyword、offset、limit | 课程目录和可识别的小节状态，不打开学习任务 |
-| get_learning_progress | course 可选、offset、limit | 按课程汇总已完成、总计和剩余任务点 |
+| get_learning_progress | scope、course 或 course_names、offset、limit、refresh | 按课程汇总已完成、总计和剩余任务点 |
 | list_materials | course、folders、keyword、offset、limit | 当前目录的文件、目录、大小、更新时间、是否允许下载 |
 | find_materials | course、keyword、depth | 跨目录检索，默认两层，最多 12 个目录、80 条结果 |
 | download_material | course、folders、ref | 根据目录结果保存单个文件，返回本机路径、大小和 SHA-256 |
-| get_homework_deadlines | course 可选、horizon_days 默认 90 | 汇总未交作业，保留过期项与未知项 |
+| get_homework_deadlines | scope、course 或 course_names、include_deadlines、horizon_days、refresh、resume | 选定范围内的未交作业，默认查未来 90 天及过期、未知项 |
 | list_exams | 无 | 考试安排和状态，不打开考试 |
 | list_notices | limit、keyword、unread_only | 最近最多五页的通知摘要 |
 | get_notice_detail | ref | 从同一列表取可见正文和前 30 个附件摘要，不进入通知详情页 |

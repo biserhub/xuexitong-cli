@@ -4,6 +4,8 @@ coverage/
 *.log
 .env*
 *.dpapi
+*.dpapi.lock
+*.dpapi.*.tmp
 *.pem
 *.key
 *.local

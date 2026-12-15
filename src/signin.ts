@@ -1,5 +1,7 @@
 import { createCipheriv } from 'node:crypto'
-import { rm } from 'node:fs/promises'
+import { mkdir, rm } from 'node:fs/promises'
+import { dirname } from 'node:path'
+import { cachePath, withLock } from './cache.ts'
 import { createInterface } from 'node:readline/promises'
 import { Writable } from 'node:stream'
 import { CookieJar } from 'tough-cookie'
@@ -23,7 +25,7 @@ export async function signIn(s:School, phone:string, password:string) {
     throw new SafeError('超星未确认登录，请在学习通检查账号或额外验证要求。')
 }
 
-export async function terminal(action:'signin'|'signout') {
+export async function terminal(action:'signin'|'signout'|'clear-cache') {
   if (!process.stdin.isTTY || !process.stdout.isTTY || process.platform !== 'win32')
     throw new SafeError('请在 Windows 本机交互终端中操作，不接受管道或命令行凭据。')
   const sink = new Writable({write(_chunk,_encoding,done){done()}})
@@ -36,10 +38,15 @@ export async function terminal(action:'signin'|'signout') {
     return result
   }
   try {
-    if (action==='signout') {
-      if ((await ask('清除本机登录？输入 y 确认 [y/N] ')).trim().toLowerCase()==='y') {
-        await rm(sessionPath(),{force:true})
-        console.log('已清除本机登录。')
+    await mkdir(dirname(sessionPath()),{recursive:true})
+    if (action!=='signin') {
+      const target=action==='signout'?'登录和查询缓存':'查询缓存'
+      if ((await ask('清除本机'+target+'？输入 y 确认 [y/N] ')).trim().toLowerCase()==='y') {
+        await withLock(async()=>{
+          await rm(cachePath(),{force:true})
+          if (action==='signout') await rm(sessionPath(),{force:true})
+        })
+        console.log('已清除本机'+target+'。')
       }
       return
     }
@@ -54,7 +61,10 @@ export async function terminal(action:'signin'|'signout') {
     for (;;) {
       try {
         const count = (await listCourses(s)).length
-        await saveSession(s.jar)
+        await withLock(async()=>{
+          await saveSession(s.jar)
+          await rm(cachePath(),{force:true})
+        })
         console.log('登录成功，已核实 '+count+' 门课。')
         return
       } catch (e) {

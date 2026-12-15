@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { CookieJar, Cookie } from 'tough-cookie'
@@ -80,7 +80,7 @@ export function records(jar: CookieJar) {
   })
 }
 
-export async function loadSession(path = sessionPath()) {
+export async function openSession(path = sessionPath()) {
   let bytes: Buffer
   try { bytes = await readFile(path) }
   catch (err) {
@@ -88,14 +88,24 @@ export async function loadSession(path = sessionPath()) {
     throw new SafeError('无法读取本机加密会话。')
   }
   const clear = crypt(bytes,'Unprotect')
-  try { return restore(JSON.parse(clear.toString('utf8'))) }
+  try { return {jar:restore(JSON.parse(clear.toString('utf8'))),binding:createHash('sha256').update(bytes).digest('hex')} }
   finally { clear.fill(0) }
 }
 
-export async function saveSession(jar: CookieJar, path = sessionPath()) {
-  const rows = records(jar)
-  restore(rows)
-  const clear = Buffer.from(JSON.stringify(rows))
+export async function loadSession(path = sessionPath()) {
+  return (await openSession(path)).jar
+}
+
+export async function readProtected(path:string):Promise<unknown> {
+  const bytes=await readFile(path)
+  if (bytes.length>1024*1024) throw new SafeError('加密缓存过大。')
+  const clear=crypt(bytes,'Unprotect')
+  try { return JSON.parse(clear.toString('utf8')) }
+  finally { clear.fill(0) }
+}
+
+export async function writeProtected(path:string, data:unknown) {
+  const clear = Buffer.from(JSON.stringify(data))
   let sealed: Buffer
   try { sealed = crypt(clear,'Protect') } finally { clear.fill(0) }
   await mkdir(dirname(path), { recursive:true })
@@ -104,4 +114,10 @@ export async function saveSession(jar: CookieJar, path = sessionPath()) {
     await writeFile(tmp, sealed, {flag:'wx',mode:0o600})
     await rename(tmp,path)
   } finally { await rm(tmp,{force:true}) }
+}
+
+export async function saveSession(jar: CookieJar, path = sessionPath()) {
+  const rows = records(jar)
+  restore(rows)
+  await writeProtected(path,rows)
 }

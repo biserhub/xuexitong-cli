@@ -4,10 +4,11 @@ import { setTimeout as pause } from 'node:timers/promises'
 import { AuthError, SafeError, message } from './security.ts'
 import { courseScore, getChapters, mistakeList, questions, workScore } from './learning.ts'
 import { download, findMaterials, folderList, reference } from './materials.ts'
-import { beijing, clean, courses, detail, exams, pending, plain, signatures, works,
-         type Course, type Work } from './parse.ts'
+import { fresh, hour, minute } from './cache.ts'
+import { explicit, fromRoster, matchTerm, period, type ScopeOptions } from './term.ts'
+import { beijing, clean, courses, detail, exams, pending, plain, type Course } from './parse.ts'
+import { homework, menu, scan, singleHomework, summary, type ReadPolicy } from './homework.ts'
 
-const day = 86400000
 const number = z.coerce.number().int()
 const lesson = z.object({
   name:z.string().nullish(), displayCourseName:z.string().nullish(), teacherName:z.string().nullish(),
@@ -34,7 +35,9 @@ const notices = z.object({
   })
 })
 
-export async function listCourses(s:School) {
+export async function listCourses(s:School, refresh=false, now=Date.now()) {
+  const cached=s.cache.data.catalog
+  if (!refresh && cached && fresh(cached.at,now,15*minute)) return cached.rows
   let fid:string|undefined
   try {
     const home = await s.read('base')
@@ -49,75 +52,29 @@ export async function listCourses(s:School) {
     courseType:'1',courseTeacherid:'0',courseOrderBy:'0',...(fid ? {courseFid:fid} : {})
   }))
   // 同名班级显示本次列表序号，避免把用户标识或课程签名交给模型。
-  return rows.map((r,i)=> rows.some((other,j)=>i!==j && r.name===other.name)
+  const named=rows.map((r,i)=> rows.some((other,j)=>i!==j && r.name===other.name)
     ? {...r,name:r.name+'〔'+(i+1)+'〕'} : r)
+  s.cache.data.catalog={at:now,rows:named}
+  return named
 }
 
 async function select(s:School, query:string, single:boolean) {
   const all = await listCourses(s)
-  const exact = all.filter(c=>c.name===query)
-  const matched = exact.length ? exact : all.filter(c=>c.name.includes(query))
-  if (!matched.length) throw new SafeError('未找到相应课程，请先查询 list_courses。')
+  const matched = explicit(all,query)
   if (single && matched.length>1) throw new SafeError('匹配多门课，请使用 list_courses 中的完整显示名。')
   return matched
 }
 
-function menu(s:School,{courseid,clazzid,cpi}:Course) {
-  return s.read('middle',{courseid,clazzid,cpi,ismooc2:'1',v:'2'})
-}
-async function homework(s:School, course:Course, page?:string) {
-  const {courseid,clazzid,cpi} = course
-  const auth=signatures(page ?? await menu(s,course))
-  return works(await s.read('homework',{
-    courseId:courseid,classId:clazzid,cpi,ut:'s',...auth,t:String(Date.now()),isdisplaytable:'2'
-  }))
-}
-
-const summary = ({title,index,status}:Work) => ({title,index,status})
-async function info(s:School, item:Work, now:number) {
-  try {
-    const result = detail(await s.detail(item.link), now)
-    return {...result, reason:result.deadline ? null : '预览未提供可识别的时间'}
-  } catch (e) {
-    if (e instanceof AuthError || e instanceof StopScan) throw e
-    return {...detail('',now),reason:message(e)}
+export async function deadlines(s:School,query:string,horizon:number,now=Date.now(),
+                                options:ScopeOptions & ReadPolicy={scope:'all'}) {
+  const blocked=!!s.cache.data.checkpoint && !options.resume
+  const {selected,...coverage}=await resolveScope(s,query,options,now,blocked)
+  const result=await scan(s,selected,horizon,now,options)
+  if (coverage.term?.warning) {
+    result.complete=false
+    result.warning=[coverage.term.warning,result.warning].filter(Boolean).join(' ')
   }
-}
-
-export async function deadlines(s:School, query:string, horizon:number, now=Date.now()) {
-  const scope = await select(s,query,false)
-  const failed:{course:string,reason:string}[] = []
-  const rows = []
-  let stopped:string|null = null
-  let unchecked:string[] = []
-  const last = beijing(now+horizon*day).slice(0,10)
-  for (const [i,c] of scope.entries()) {
-    if (i) await pause(1000)
-    try {
-      const tasks = await homework(s,c)
-      for (const w of tasks.filter(t=>pending(t.status))) {
-        const d = await info(s,w,now)
-        if (d.deadline && d.deadline.slice(0,10)>last) continue
-        rows.push({course:c.name,...summary(w),deadline:d.deadline,overdue:d.overdue,
-          inferredYear:d.inferredYear,reason:d.reason})
-      }
-    }
-    catch (e) {
-      if (e instanceof AuthError || e instanceof StopScan) {
-        stopped = message(e)
-        unchecked = scope.slice(i).map(row=>row.name)
-        break
-      }
-      failed.push({course:c.name,reason:message(e)})
-    }
-  }
-  const rank = (v:boolean|null)=> v===null ? 2 : v ? 1 : 0
-  rows.sort((a,b)=>rank(a.overdue)-rank(b.overdue) || (a.deadline??'').localeCompare(b.deadline??''))
-  const unknown = rows.filter(r=>!r.deadline).length
-  return {asOf:beijing(now),through:last,checked:scope.length-failed.length-unchecked.length,total:scope.length,
-    complete:!stopped && !failed.length && !unknown, stopped,unchecked,failed,unknown,
-    warning:stopped || failed.length ? '部分课程未核实，不能判断全部已交' : unknown ? '部分截止时间未知' : null,
-    assignments:rows}
+  return {...coverage,...result}
 }
 
 export function inWeek(weeks:string, week:number) {
@@ -152,12 +109,40 @@ async function schedule(s:School, week:number) {
       const row = rows.get(key) ?? {...item,weeks:[] as number[]}
       if (!row.weeks.includes(n)) row.weeks.push(n)
       if (week && cur.firstWeekDate)
-        Object.assign(row,{date:beijing(cur.firstWeekDate+((n-1)*7+l.dayOfWeek-1)*day).slice(0,10)})
+        Object.assign(row,{date:beijing(cur.firstWeekDate+((n-1)*7+l.dayOfWeek-1)*24*hour).slice(0,10)})
       rows.set(key,row)
     }
   }
   return {currentWeek:current,maxWeek:max,requested:week || '学期', unverifiedWeeks:[...new Set(uncertain)],
+    firstDate:cur.firstWeekDate ? beijing(cur.firstWeekDate).slice(0,10) : null,
+    semester:clean(cur.semester,32),schoolYear:clean(cur.schoolYear,32),
     classes:[...rows.values()].sort((a,b)=>a.weekday-b.weekday || a.startPeriod-b.startPeriod)}
+}
+
+async function resolveScope(s:School,query:string,options:ScopeOptions,now:number,offline=false) {
+  const saved=s.cache.data
+  const all=offline ? saved.catalog?.rows : await listCourses(s,options.refresh,now)
+  if (!all) throw new SafeError('本轮被中断，请在完成验证后明确续查。')
+  if (query || options.course_names || options.scope==='all') {
+    const selected=explicit(all,query,options.course_names)
+    return {selected,scope:query || options.course_names ? 'selected' : 'all',catalogTotal:all.length,
+      term:null}
+  }
+  if (options.scope!=='timetable') {
+    const [schoolYear,semester]=period(now).split('-')
+    const {selected,...term}=s.cache.roster ? fromRoster(all,s.cache.roster,now) :
+      matchTerm(all,{at:now,schoolYear,semester,names:[],firstDate:null,maxWeek:0,unverifiedWeeks:[]})
+    return {selected,scope:'current',catalogTotal:all.length,term}
+  }
+  if (!offline && (options.refresh || !saved.term || !fresh(saved.term.at,now,12*hour))) {
+    const table=await schedule(s,0)
+    saved.term={at:now,schoolYear:table.schoolYear,semester:table.semester,firstDate:table.firstDate,
+      maxWeek:table.maxWeek!,unverifiedWeeks:table.unverifiedWeeks,
+      names:[...new Set(table.classes.map(c=>c.name))]}
+  }
+  if (!saved.term) throw new SafeError('未缓存本学期课表，请在完成验证后明确续查。')
+  const {selected,...term}=matchTerm(all,saved.term)
+  return {selected,scope:'timetable',catalogTotal:all.length,term}
 }
 
 function attachmentNames(raw:unknown) {
@@ -248,8 +233,8 @@ async function grades(s:School,c:Course,offset:number,limit:number,includeOveral
     scope:'仅已公布的分数，null 表示未获取。作业分不能代表总评，考试成绩另查 get_exam_scores。'}
 }
 
-async function overview(s:School,query:string,offset:number,limit:number) {
-  const all=await select(s,query,false)
+async function overview(s:School,query:string,offset:number,limit:number,options:ScopeOptions) {
+  const {selected:all,...coverage}=await resolveScope(s,query,options,Date.now())
   const rows=[]
   let stopped:string|null=null
   for (const c of all.slice(offset,offset+limit)) {
@@ -262,7 +247,7 @@ async function overview(s:School,query:string,offset:number,limit:number) {
       rows.push({course:c.name,progress:null,reason:message(e)})
     }
   }
-  return {total:all.length,offset,rows,stopped,verified:rows.filter(r=>r.progress).length,
+  return {...coverage,total:all.length,offset,rows,stopped,verified:rows.filter(r=>r.progress).length,
     nextOffset:!stopped && offset+limit<all.length ? offset+limit : null}
 }
 
@@ -270,6 +255,9 @@ function tool<T extends z.ZodObject>(description:string,schema:T, run:(s:School,
   return {description,schema, run:(s:School,args:unknown)=>run(s,schema.parse(args))}
 }
 const course = z.string().trim().min(1).max(200)
+const refresh=z.boolean().default(false)
+const scope=z.enum(['current','all','timetable'])
+const course_names=z.array(course).min(1).max(60).optional()
 const ref=z.string().regex(/^[0-9a-f]{24}$/)
 const folders=z.array(ref).max(6).default([])
 const offset=z.number().int().min(0).max(10000).default(0)
@@ -285,26 +273,30 @@ export const tools = {
       periods:Array.isArray(times) ? times.slice(0,40).map((v,i)=>({period:i+1,
         time:clean(v).match(/^([01]?\d|2[0-3]):[0-5]\d\s*-\s*([01]?\d|2[0-3]):[0-5]\d$/)?.[0]??null})) : null}
   }),
-  list_courses:tool('查询课程和教师，同名班级用显示名区分',z.strictObject({}), async s=>
-    (await listCourses(s)).map(({name,teacher})=>({name,teacher}))),
+  list_courses:tool('默认列出全部课程。current 优先本机确认名单，无名单只看学期标签。timetable 另读全学期课表。',
+    z.strictObject({scope:scope.default('all'),refresh}),async(s,a)=>{
+      const {selected,...coverage}=await resolveScope(s,'',a,Date.now())
+      const rows=selected.map(({name,teacher})=>({name,teacher}))
+      return a.scope==='all' ? rows : {...coverage,courses:rows}
+    }),
   get_schedule:tool('学期课表，week 为 0 查全学期，指定周次返回日期',z.strictObject({
     week:z.number().int().min(0).max(60).default(0)
   }),(s,a)=>schedule(s,a.week)),
-  list_homework:tool('查询单课的作业列表与提交状态',z.strictObject({course}),async(s,a)=>{
+  list_homework:tool('查询单课的作业列表与提交状态，refresh 强制更新',z.strictObject({course,refresh}),async(s,a)=>{
     const [c] = await select(s,a.course,true)
-    return {course:c.name,assignments:(await homework(s,c)).map(summary)}
+    return singleHomework(s,c,'list',a.refresh)
   }),
   get_homework_detail:tool('按列表序号只读查询作业详情，不进入作答页',z.strictObject({
-    course,index:z.number().int().positive()
+    course,index:z.number().int().positive(),refresh
   }),async(s,a)=>{
     const [c] = await select(s,a.course,true)
-    const item = (await homework(s,c))[a.index-1]
-    if (!item) throw new SafeError('请核对列表中的作业序号。')
-    return {course:c.name,...summary(item),...await info(s,item,Date.now())}
+    return singleHomework(s,c,a.index,a.refresh)
   }),
-  get_homework_deadlines:tool('汇总未交作业，保留已过期和未知时间。注意 failed 和 complete 字段。',z.strictObject({
-    course:course.optional(), horizon_days:z.number().int().min(1).max(365).default(90)
-  }),(s,a)=>deadlines(s,a.course ?? '',a.horizon_days)),
+  get_homework_deadlines:tool('默认本学期。只查未交列表传 include_deadlines=false，不查详情。仅在确认解除限制后传 resume=true。refresh 强制更新。',z.strictObject({
+    course:course.optional(),course_names,scope:scope.default('current'),refresh,
+    resume:z.boolean().default(false),include_deadlines:z.boolean().default(true),
+    horizon_days:z.number().int().min(1).max(365).default(90)
+  }),(s,a)=>deadlines(s,a.course ?? '',a.horizon_days,Date.now(),a)),
   list_exams:tool('查询考试安排，不进入考试',z.strictObject({}),async s=>exams(await s.read('exams'))),
   get_exam_scores:tool('仅按需查询考试列表公开分数，null 表示未知，不进入考试',z.strictObject({}),
     async s=>exams(await s.read('exams'),true)),
@@ -336,9 +328,9 @@ export const tools = {
     return {course:c.name,progress,totalMatches:matches.length,items:matches.slice(a.offset,a.offset+a.limit),
       nextOffset:a.offset+a.limit<matches.length ? a.offset+a.limit : null}
   }),
-  get_learning_progress:tool('查询任务点完成数、总数，按课程分页；字段为空表示未知。',z.strictObject({
-    course:course.optional(),offset,limit
-  }),(s,a)=>overview(s,a.course??'',a.offset,a.limit)),
+  get_learning_progress:tool('查询任务点完成数、总数，按课程分页。传 scope=current 查本学期，字段为空表示未知。',z.strictObject({
+    course:course.optional(),offset,limit,scope:scope.default('all'),course_names,refresh
+  }),(s,a)=>overview(s,a.course??'',a.offset,a.limit,a)),
   list_materials:tool('列出当前目录资料，可按关键词筛选。进入子目录将其 ref 追加到 folders。',z.strictObject({
     course,folders,keyword,offset,limit:z.number().int().min(1).max(100).default(40)
   }),async(s,a)=>{

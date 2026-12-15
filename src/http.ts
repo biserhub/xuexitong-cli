@@ -1,5 +1,6 @@
 import { request } from 'node:https'
 import { CookieJar } from 'tough-cookie'
+import { StudyCache } from './cache.ts'
 import { SafeError, AuthError, hosts } from './security.ts'
 
 export const endpoints = {
@@ -66,10 +67,12 @@ const send: Transport = (url,headers,body) => new Promise((resolve,reject) => {
 })
 
 export class School {
+  readonly cache:StudyCache
   readonly jar:CookieJar
   private readonly transport:Transport
   private readonly until = Date.now() + 200_000
-  constructor(jar:CookieJar, transport:Transport=send) {
+  constructor(jar:CookieJar, transport:Transport=send,cache=new StudyCache()) {
+    this.cache=cache
     this.jar = jar
     this.transport = transport
   }
@@ -115,7 +118,7 @@ export class School {
       if (response.status === 401) throw new AuthError()
       if (response.status === 429 || response.status === 403)
         throw new StopScan('平台限制访问，本轮已停止。请稍后核对。')
-      if (/访问过于频繁|请完成人机验证|9010.{0,80}验证码|<title[^>]*>\s*(?:安全验证|访问验证)/i.test(response.body))
+      if (/访问过于频繁|请完成(?:人机)?验证|9010.{0,80}验证码|<title[^>]*>\s*(?:安全验证|访问验证)/i.test(response.body))
         throw new StopScan('学习通要求验证或暂时限制访问，本轮已停止。')
       if (response.status !== 200) throw new SafeError('学习通 HTTP ' + response.status)
       if (route !== 'login' && /<title[^>]*>\s*(?:用户登录|登录|超星登录)/i.test(response.body))

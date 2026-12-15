@@ -12,6 +12,8 @@
     "start": "node src/main.ts stdio",
     "signin": "node src/main.ts signin",
     "signout": "node src/main.ts signout",
+    "clear-cache": "node src/main.ts clear-cache",
+    "term": "node src/main.ts term",
     "check": "tsc --noEmit",
     "test": "node --test tests/*.test.ts"
   },

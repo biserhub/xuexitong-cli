@@ -133,7 +133,7 @@ test('stdio 只列授权工具，拒绝未知工具、密码和任意 URL，缺�
 })
 
 test('禁止管道提交凭据或注销',()=>{
-  for(const action of ['signin','signout']){
+  for(const action of ['signin','signout','clear-cache']){
     const r=spawnSync(process.execPath,['src/main.ts',action],{input:'sample-ticket\n',encoding:'utf8'})
     assert.notEqual(r.status,0)
     assert.match(r.stderr,/交互终端/)
