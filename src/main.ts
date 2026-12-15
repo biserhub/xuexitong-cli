@@ -23,7 +23,8 @@ async function serve() {
     tools:Object.entries(tools).map(([name,tool])=>({
       name,description:tool.description,
       inputSchema:{...z.toJSONSchema(tool.schema,{target:'draft-7',io:'input'}), type:'object' as const},
-      annotations:{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:true}
+      annotations:{readOnlyHint:name!=='download_material',destructiveHint:false,
+        idempotentHint:name!=='download_material',openWorldHint:true}
     }))
   }))
   let busy = false

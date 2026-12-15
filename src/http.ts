@@ -8,6 +8,12 @@ export const endpoints = {
   courses:'https://mooc2-ans.chaoxing.com/mooc2-ans/visit/courselistdata',
   middle:'https://mooc1.chaoxing.com/visit/stucoursemiddle',
   homework:'https://mooc1.chaoxing.com/mooc2/work/list',
+  chapters:'https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/studentcourse',
+  materials:'https://mooc2-ans.chaoxing.com/mooc2-ans/coursedata/stu-datalist',
+  download:'https://mooc1.chaoxing.com/coursedata/downloadData',
+  grades:'https://stat2-ans.chaoxing.com/stat2/overall-score/stu-score',
+  mistakes:'https://mooc2-ans.chaoxing.com/mooc2-ans/wrongque/page',
+  wrongList:'https://mooc2-ans.chaoxing.com/mooc2-ans/wrongque/data',
   schedule:'https://kb.chaoxing.com/pc/curriculum/getMyLessons',
   exams:'https://mooc1-api.chaoxing.com/exam-ans/exam/test/examcode/examlist',
   notices:'https://notice.chaoxing.com/pc/notice/getNoticeList'
@@ -71,7 +77,7 @@ export class School {
   async read(route: Exclude<Route,'detail'>, params:Params = {}) {
     const url = new URL(endpoints[route])
     const encoded = new URLSearchParams(params).toString()
-    if (route === 'login' || route === 'schedule' || route === 'notices')
+    if (route === 'login' || route === 'schedule' || route === 'notices' || route === 'wrongList')
       return this.exchange(route,url,encoded)
     url.search = encoded
     return this.exchange(route,url)
@@ -99,6 +105,11 @@ export class School {
       if ([301,302,303,307,308].includes(response.status)) {
         if (!response.location || body !== undefined) throw new SafeError('拒绝转发 POST 或异常跳转')
         url = new URL(response.location,url)
+        if (route==='download') {
+          if (/\/antispiderShowVerify\.ac$/i.test(url.pathname)) throw new StopScan('下载要求人工验证，已停止。')
+          if (response.status!==302) throw new SafeError('下载跳转异常。')
+          return url.href
+        }
         continue
       }
       if (response.status === 401) throw new AuthError()
@@ -109,6 +120,7 @@ export class School {
       if (response.status !== 200) throw new SafeError('学习通 HTTP ' + response.status)
       if (route !== 'login' && /<title[^>]*>\s*(?:用户登录|登录|超星登录)/i.test(response.body))
         throw new AuthError()
+      if (route==='download') throw new SafeError('未获得下载许可，已停止。')
       return response.body
     }
     throw new SafeError('跳转次数过多')

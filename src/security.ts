@@ -13,7 +13,7 @@ export class AuthError extends SafeError {
 export function message(e: unknown) {
   return e instanceof SafeError ? e.message : '请求未完成，请检查网络和本机登录，或稍后重试。'
 }
-export const hosts = new Set(['i', 'passport2', 'mooc1', 'mooc2-ans', 'kb', 'mooc1-api', 'notice']
+export const hosts = new Set(['i', 'passport2', 'mooc1', 'mooc2-ans', 'kb', 'mooc1-api', 'notice', 'stat2-ans']
   .map(h => h + '.chaoxing.com'))
 
 // 密钥绑定当前 Windows 用户。参数为固定脚本，敏感字节只经匿名管道传递。

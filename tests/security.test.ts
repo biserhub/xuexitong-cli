@@ -106,7 +106,7 @@ test('模拟登录可接收 Set-Cookie，失效时不自动重登', async()=>{
   assert.equal(hits,2)
 })
 
-test('stdio 只列七个工具，拒绝未知工具、密码和任意 URL，缺失会话不会报零作业',async t=>{
+test('stdio 只列授权工具，拒绝未知工具、密码和任意 URL，缺失会话不会报零作业',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'dot-stdio-'))
   t.after(()=>rm(dir,{recursive:true,force:true}))
   const client = new Client({name:'test',version:'1'})
@@ -115,9 +115,11 @@ test('stdio 只列七个工具，拒绝未知工具、密码和任意 URL，缺�
   try {
     const list = (await client.listTools()).tools
     assert.deepEqual(list.map(t=>t.name).sort(),['list_courses','list_homework','get_homework_detail',
-      'get_homework_deadlines','get_schedule','list_exams','list_notices'].sort())
+      'get_homework_deadlines','get_schedule','list_exams','list_notices','get_notice_detail',
+      'list_mistakes','get_homework_questions','get_grades','get_exam_scores','list_chapters',
+      'get_learning_progress','list_materials','download_material','find_materials','get_semester'].sort())
     for (const tool of list) {
-      assert.equal(tool.annotations?.readOnlyHint,true)
+      assert.equal(tool.annotations?.readOnlyHint,tool.name!=='download_material')
       assert.equal(tool.inputSchema.additionalProperties,false)
       assert.doesNotMatch(JSON.stringify(tool.inputSchema),/passwor|save_dir|cookie|filename/i)
     }

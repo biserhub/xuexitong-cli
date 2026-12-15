@@ -19,13 +19,13 @@ function walk(root:AnyNode, visit:(node:AnyNode)=>void) {
     if (hasChildren(n)) for (let i=n.children.length-1; i>=0; i--) stack.push(n.children[i])
   }
 }
-function elements(root:AnyNode) {
+export function elements(root:AnyNode) {
   const result:Element[] = []
   walk(root,n=>{if(isTag(n))result.push(n)})
   return result
 }
-const css = (node:Element, name:string) => (node.attribs.class ?? '').split(/\s+/).includes(name)
-function text(n:AnyNode) {
+export const css = (node:Element, name:string) => (node.attribs.class ?? '').split(/\s+/).includes(name)
+export function text(n:AnyNode) {
   const values:string[] = []
   walk(n,t=>{if(isText(t))values.push(t.data)})
   return values.join(' ').replace(/\s+/g,' ').trim()
@@ -56,9 +56,13 @@ export function courses(html:string) {
   return [...list.values()]
 }
 
-export function signatures(html:string) {
+export function fields(html:string) {
   const nodes = elements(parseDocument(html))
-  const field = (id:string) => nodes.find(n=>n.name==='input' && n.attribs.id===id)?.attribs.value || ''
+  return (id:string) => nodes.find(n=>n.name==='input' && n.attribs.id===id)?.attribs.value || ''
+}
+
+export function signatures(html:string) {
+  const field = fields(html)
   const enc = field('workEnc')
   if (!enc) throw new SafeError('未获得作业入口，可能尚未开放')
   return {enc,openc:field('openc'),stuenc:field('enc')}
@@ -118,19 +122,33 @@ export function detail(html:string, now:number) {
     inferredYear:!!time && !/^\d{4}-/.test(time[2]),
     overdue:due === null ? null : now >= due,
     questions:Number(s.match(/题量\s*[:：]\s*(\d+)/)?.[1]) || null,
-    fullScore:Number(s.match(/满分\s*[:：]\s*(\d+)/)?.[1]) || null
+    fullScore:Number(s.match(/满分\s*[:：]\s*(\d+(?:\.\d+)?)/)?.[1]) || null
   }
 }
 
-export function exams(html:string) {
+export function score(s:string) {
+  const match = s.trim().match(/^(\d{1,4}(?:\.\d{1,4})?)\s*分?$/)
+  return match ? Number(match[1]) : null
+}
+
+export function exams(html:string, includeScores=false) {
   const doc = parseDocument(html)
-  const rows = elements(doc).filter(n=>n.name==='tr' && css(n,'dataTr'))
+  const nodes = elements(doc)
+  const rows = nodes.filter(n=>n.name==='tr' && css(n,'dataTr'))
+  const labels = nodes.filter(n=>n.name==='th').map(n=>text(n).replace(/\s/g,''))
   if (!rows.length && !/暂无考试|没有考试|暂无数据/.test(text(doc)))
     throw new SafeError('无法确认考试列表是否为空。')
   return rows.map(row=>{
     const fields = elements(row).filter(n=>n.name==='td').map(n=>clean(text(n)))
-    if (fields.length<8 || !fields[1]) throw new SafeError('考试列表格式变化。')
-    return {name:fields[1], time:fields[2], duration:fields[3], status:fields[4],
-      submission:fields[5], mode:fields[7]}
+    // 旧版没有倒计时列。按表头找列，避免把状态当成分数。
+    const column = (label:RegExp, legacy:number) =>
+      !labels.length && fields.length>=8 && fields.length<=9 ? legacy : labels.findIndex(v=>label.test(v))
+    const status=column(/^考试状态$/,4), submission=column(/^作答状态$/,5)
+    const grade=column(/^(分数|成绩|得分)$/,6), mode=column(/^考试方式$/,7)
+    if (!fields[1] || (labels.length && labels.length!==fields.length) ||
+        [status,submission,mode].some(i=>i<0 || i>=fields.length)) throw new SafeError('考试列表格式变化。')
+    return {name:fields[1], time:fields[2], duration:fields[3],
+      status:fields[status],submission:fields[submission],mode:fields[mode],
+      ...(includeScores ? {score:score(fields[grade] ?? '')} : {})}
   })
 }
