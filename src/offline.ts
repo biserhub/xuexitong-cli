@@ -2,7 +2,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { rm } from 'node:fs/promises'
 import { z } from 'zod'
-import { hour } from './cache.ts'
+import { hour, minute } from './cache.ts'
 import { period } from './term.ts'
 import { readProtected, SafeError, writeProtected } from './security.ts'
 
@@ -32,6 +32,15 @@ export function allowOffline(name:string,args:unknown) {
   }).safeParse(args).success
 }
 
+// 先读完整清单，再由 Agent 根据请求决定是否联网。只适用于本学期未交摘要。
+export function snapshotOnly(name:string,args:unknown) {
+  return name==='get_homework_deadlines' && z.strictObject({
+    scope:z.literal('current').optional(),include_deadlines:z.literal(false),
+    refresh:z.literal(false).optional(),resume:z.literal(false).optional(),
+    horizon_days:z.number().int().min(1).max(365).optional()
+  }).safeParse(args).success
+}
+
 export async function publishOffline(value:unknown,path=offlinePath()) {
   const parsed=result.safeParse(value)
   if (!parsed.success) return false
@@ -48,5 +57,20 @@ export async function offlineResult(path=offlinePath(),now=Date.now()) {
   if (!Number.isFinite(age) || age<0 || age>=24*hour || v.term.period!==period(now))
     throw new SafeError('离线清单已过期或已跨学期，需要通过本机查询更新。')
   return {...v,offline:true,complete:false,source:'offline_snapshot',liveVerified:false,
+    ageMinutes:Math.floor(age/minute),
     warning:'离线快照，仅反映清单所示时间的未交状态。请标明数据时间，不能据此确认当前状态或截止时间。'}
+}
+
+export async function readSummary(state:'host'|'isolated',stopped?:string,path=offlinePath(),now=Date.now()) {
+  const refreshState=stopped?'paused':state==='isolated'?'requires_host':'on_demand'
+  const flags={refreshState,stopped:stopped??null,resumeRequired:!!stopped}
+  try {
+    return {...await offlineResult(path,now),...flags}
+  } catch (e) {
+    if (!(e instanceof SafeError)) throw e
+    return {...flags,offline:true,liveVerified:false,complete:false,listsComplete:false,
+      source:'no_snapshot',oldestListAsOf:null,ageMinutes:null,
+      warning:stopped || (state==='isolated'?'无有效清单，需要获准的本机查询。':
+        '无有效清单。如需当前状态可传 refresh=true。无法判断是否已交。')}
+  }
 }

@@ -131,13 +131,16 @@ test('stdio 只列授权工具，拒绝未知工具、密码和任意 URL，缺�
     assert.deepEqual(list.map(t=>t.name).sort(),['list_courses','list_homework','get_homework_detail',
       'get_homework_deadlines','get_schedule','list_exams','list_notices','get_notice_detail',
       'list_mistakes','get_homework_questions','get_grades','get_exam_scores','list_chapters',
-      'get_learning_progress','list_materials','download_material','find_materials','get_semester'].sort())
+      'get_learning_progress','list_materials','download_material','find_materials','get_semester',
+      'prepare_homework_submission','submit_homework'].sort())
     for (const tool of list) {
-      assert.equal(tool.annotations?.readOnlyHint,tool.name!=='download_material')
+      assert.equal(tool.annotations?.readOnlyHint,!['download_material','prepare_homework_submission','submit_homework'].includes(tool.name))
+      assert.equal(tool.annotations?.destructiveHint,tool.name==='submit_homework')
       assert.equal(tool.inputSchema.additionalProperties,false)
       assert.doesNotMatch(JSON.stringify(tool.inputSchema),/passwor|save_dir|cookie|filename/i)
     }
     for (const [name,args] of [['login',{}],['constructor',{}],['list_courses',{url:'fake'}],
+      ['submit_homework',{confirm:true}],['prepare_homework_submission',{file:'../fake.pdf'}],
       ['get_homework_deadlines',{horizon_days:366}],['list_notices',{limit:-1}],['get_homework_deadlines',{}]] as const) {
       const r=await client.callTool({name,arguments:args})
       assert.equal(r.isError,true)

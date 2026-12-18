@@ -3,6 +3,7 @@ import { mkdir, rm } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { cachePath, withLock } from './cache.ts'
 import { clearOffline } from './offline.ts'
+import { ticketPath } from './submission.ts'
 import { createInterface } from 'node:readline/promises'
 import { Writable } from 'node:stream'
 import { CookieJar } from 'tough-cookie'
@@ -45,6 +46,7 @@ export async function terminal(action:'signin'|'signout'|'clear-cache') {
       if ((await ask('清除本机'+target+'？输入 y 确认 [y/N] ')).trim().toLowerCase()==='y') {
         await withLock(async()=>{
           await rm(cachePath(),{force:true})
+            await rm(ticketPath(),{force:true})
           if (action==='signout') await rm(sessionPath(),{force:true})
           await clearOffline()
         })
@@ -66,6 +68,7 @@ export async function terminal(action:'signin'|'signout'|'clear-cache') {
         await withLock(async()=>{
           await clearOffline()
           await saveSession(s.jar)
+          await rm(ticketPath(),{force:true})
           await rm(cachePath(),{force:true})
         })
         console.log('登录成功，已核实 '+count+' 门课。')

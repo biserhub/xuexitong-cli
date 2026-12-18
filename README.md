@@ -1,6 +1,6 @@
-# 学习通 · Dot 只读版
+# 学习通 · Dot 查询和作业附件提交
 
-在 Windows 上运行的本地 TypeScript MCP 服务。可以查作业题目、成绩、章节进度、课程资料、课表、考试和通知。学习通端只读。下载工具会在本机新建文件。使用标准输入输出（stdio），不监听网络端口。可选安装 Windows 计划任务刷新作业清单。未加载 MCP 的本地任务可以使用命令行查询。
+在 Windows 上运行的本地 TypeScript MCP 服务。可以查作业题目、成绩、章节进度、课程资料、课表、考试和通知。默认只读，下载工具会在本机新建文件。只有经本人独立确认的提交工具会进入作答页并上传附件。使用标准输入输出（stdio），不监听网络端口。未加载 MCP 的本地任务可以使用命令行查询。
 
 本分支改写自 [DanMo661/xuexitong-cli](https://github.com/DanMo661/xuexitong-cli)，沿用 [MIT 许可证](LICENSE)。使用超星网页接口，页面和学校授权变化可能影响结果。
 
@@ -14,7 +14,7 @@ npm run check
 npm test
 npm run signin
 node src/main.ts query list_courses
-node src/main.ts query get_homework_deadlines '{"include_deadlines":false}'
+node src/main.ts query get_homework_deadlines '{"include_deadlines":false,"refresh":true}'
 ~~~
 
 首次登录也可以双击「学习通登录.cmd」。手机号与密码只在本机交互终端中输入，输入时不回显。不要使用聊天、环境变量或命令行参数传密码。仅支持超星账号密码登录，学校单点登录和额外验证可能需要在学习通处理。已有兼容的加密会话可跳过登录。
@@ -32,7 +32,8 @@ node src/main.ts query get_homework_deadlines '{"horizon_days":7}'
 
 - 作业汇总默认 scope=current，优先使用本机名单。按北京时间每年 2 月和 8 月换学期，届时提示重新选择。没有名单时只匹配课程名里明确的学期标签，未匹配课程会单列，不会自动扫描全部。scope=timetable 才读取整学期课表辅助匹配，scope=all 显式查全部。list_courses 和 get_learning_progress 为兼容旧调用默认 all。
 - 指定 course 可以按单门课名或片段查。course_names 是一次性指定的完整显示名数组。两者不能同时使用，均优先于 scope。名单按课程、班级和校内个人标识组合的摘要匹配，课程顺序变动不会选错同名班级。
-- 只看未交清单传 include_deadlines=false。此时不查详情，不按日期截断，through 和 deadline 为空。默认包含截止日期，horizon_days 为未来天数，过期和截止未知的作业仍会保留。只需要某份详情可以用 get_homework_detail。
+- 查看本学期未交摘要先传 `include_deadlines=false` 和 `refresh=false`，只读加密清单。结合 `oldestListAsOf`、`ageMinutes` 和用户的需求判断是否需要最新记录。回顾已有结果时无需联网，刚提交后想核对、关心新增或旧清单不足以回答时，可由 Agent 加上 `refresh=true` 查一次。询问明确指定的课程或截止时间时按原有逻辑查询。
+- `source=no_snapshot` 表示没有有效清单，不代表作业已交完。`refreshState=paused` 表示暂停，`requires_host` 需在获准的本机环境更新，`on_demand` 表示本机可以按需尝试。若已中断，请先按学习通提示完成验证。刷新失败时只引用带时间的旧记录。
 - 课程目录与作业列表缓存 15 分钟。重新拉取列表时按稳定作业标识、标题和提交状态比对，复用 6 小时内的截止时间，未知时间最多复用 15 分钟。没有稳定标识时可能额外查一次。按当前时间重算是否逾期。老师改期、提交后需要立即核对，可以传 refresh=true。课表匹配缓存 12 小时。stats 列出本轮读取和复用次数，oldestListAsOf 与 previewAsOf 表示数据时间。
 - 作业汇总遇到人工验证会停止并记录已查课程。普通查询只返回已存结果，不能用 refresh 跳过中断。按平台提示完成验证后，沿用相同范围和参数，另传 resume=true。24 小时内可复用上一轮已完成课程的快照，之后按正常有效期重查。未核实课程和较早的时间戳要一起看。
 - 本地查询摘要由 Windows DPAPI 加密并绑定本次登录，位于 %LOCALAPPDATA%\XuexitongReadonly\homework-v1.dpapi。缓存不存页面、题干、答案、签名链接或 Cookie。重新登录或注销清除查询缓存。本机名单单独加密保存为 term-v1.dpapi。运行 npm run clear-cache 可手动清除查询缓存和中断记录，保留名单与登录。仅在终端交互确认后执行。
@@ -43,9 +44,9 @@ node src/main.ts query get_homework_deadlines '{"horizon_days":7}'
 
 检测到隔离目录时，默认范围的未交摘要可以只读这份清单，不查找主机凭据。结果标有 `offline=true` 和 `liveVerified=false`，必须显示 `oldestListAsOf`。超过 24 小时或跨学期后拒绝返回。指定课程、查询截止时间、续查和强制刷新需要获准的本机运行环境。
 
-## 每小时刷新
+## 可选的 Windows 定时任务
 
-在正常的 Windows 用户终端中登录并用 `npm run term` 选好课后，可按需运行以下命令。安装依赖和启动 MCP 都不会自行创建计划任务。
+默认通过 Agent 按需刷新，后台不轮询。若之前安装过定时任务，运行 `npm run refresh:remove` 即可切换到按需模式。以下命令仅供需要定时任务的用户使用。安装依赖和启动 MCP 都不会自行创建计划任务。
 
 | 命令 | 用途 |
 | --- | --- |
@@ -76,7 +77,17 @@ enabled_tools = ["get_semester", "list_courses", "get_schedule", "list_homework"
 
 可将 [本地技能](skills/xuexitong-readonly/SKILL.md) 所在目录复制到个人技能目录。在 ChatGPT 桌面应用的 Dot 资料页确认这台电脑已获授权，保持电脑联网和应用运行。该授权涵盖本地任务，范围大于本服务。新建本地任务后可以说「用学习通查这周未交的作业，告诉我查了多少门课，有哪些还没核实」。
 
-## 18 个工具
+## 提交前核对
+
+提交功能目前用模拟页面验证，真实课程页面可能不兼容。仅支持 Windows 本机已安装的 Edge、单题、未交、空白作答区和一份不超过 20 MiB 的 PDF。请提前留出人工核对时间。不要用于考试、限时任务或重交。
+
+1. 直接对 Dot 说「把桌面上的第三次作业.pdf 交给通信原理的第三次作业」。只提供文件名时，默认在当前用户目录的 Desktop、Downloads、Documents 及其两层子目录和原待交目录顶层精确查找。指定位置时只搜索该位置。跳过点开头的子目录、node_modules 和目录链接，不接受路径、通配符或 URL。遇到同名文件先列出来源供本人选择。
+2. 核对作业后，工具会把 PDF 复制到 `%USERPROFILE%\Documents\学习通待交\自动复制\<SHA-256>\`，保留原件和文件名，不覆盖已有文件。相同内容可复用，自动副本不参与下次搜索。手动放在待交目录顶层的文件直接使用。副本为普通 PDF，取消或过期后仍保留。十分钟内有效的预览信息放在本机 DPAPI 加密文件 `submission.dpapi` 中，每次重新预览替换上一份。
+3. 核对课程、教师、作业和文件后再回复确认。提交工具还会通过 MCP 表单向本人确认。客户端不支持表单时在电脑上弹出 Windows 确认框。拒绝、超时或取消均不上传，预览不可复用。隔离环境和命令行 query 均不提供提交能力。
+4. 确认后复核本次登录、课程、作业状态、时间以及原件和副本的 SHA-256，通过临时 Edge 会话使用作业网页控件。进入作答可能触发平台自动保存。页面无法核对、存在草稿、触发验证或上传失败时停止。若已上传，可能留下附件或草稿。
+5. 仅当页面有成功回执且重新查询同一作业的状态为已交时返回 `verified=true`。不核实服务器保存文件的哈希。其他结果请打开学习通核对，切勿自动重交。
+
+## 20 个工具
 
 | 工具 | 输入 | 返回范围 |
 | --- | --- | --- |
@@ -84,6 +95,8 @@ enabled_tools = ["get_semester", "list_courses", "get_schedule", "list_homework"
 | get_semester | 无 | 学年、学期、当前周、第一周日期、节次时间 |
 | get_schedule | week，默认 0 | 0 查学期，指定周次查具体日期 |
 | list_homework | course、refresh | 单课作业序号、标题、状态 |
+| prepare_homework_submission | course、index、title、file，可选 source、selection | 按文件名找 PDF。source 可指定 desktop、downloads、documents、inbox。重名时等待本人选择并传回 selection，匹配后复制和预览，不上传 |
+| submit_homework | preview_id | 本人批准后上传、正式提交并回查 |
 | get_homework_detail | course、index、refresh | 只读预览可见的时间、题量和满分 |
 | get_homework_questions | course、index、offset、limit | 可见题干、可识别选项、图片占位、已公布得分 |
 | list_mistakes | course、keyword | 本人错题集搜索首页，最多十题，不启动自测 |
@@ -116,6 +129,6 @@ index 从 1 开始。offset 从 0 开始，有 nextOffset 时可按需继续。�
 ## 安全边界
 
 - 密码只用于登录，只有本机终端支持登录和注销。会话由 Windows 当前用户的 DPAPI 保护，封装在 %LOCALAPPDATA%\XuexitongReadonly\session.dpapi，兼容旧版加密会话。保护范围不包括同一用户下的其他程序。运行 `npm run signout` 清除本机文件。已发出的请求和网站端会话可能继续有效。
-- 只访问预设 HTTPS 主机和接口路径，逐跳校验，禁止转发 POST。Cookie 按域名、路径、有效期和安全属性发送。无任意 URL、签到、答题、提交或学习进度写入工具。平台可能记录正常的访问或下载日志。个人云盘、讨论区和受限的学习记录页面未接入。
+- 查询只访问预设 HTTPS 主机和接口路径，逐跳校验，禁止转发 POST。提交使用独立的浏览器上下文和学习通主机白名单，不开放任意 URL、签到、代填答案或学习进度写入。平台可能记录正常的访问、提交或下载日志。个人云盘、讨论区和受限的学习记录页面未接入。
 - 发给 Dot 的结果会进入聊天上下文。通知等外部内容仅作为数据处理。不要向外发送个人查询结果、调试抓包或登录文件。
 - 测试使用合成数据和临时目录。Windows 下同时测试 DPAPI。运行 `npm audit` 检查锁文件对应依赖的已知漏洞。

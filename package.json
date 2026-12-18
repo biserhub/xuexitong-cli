@@ -2,7 +2,7 @@
   "name": "xuexitong-dot",
   "version": "1.0.0",
   "private": true,
-  "description": "面向 Dot 的超星学习通只读 MCP 服务",
+  "description": "面向 Dot 的学习通查询和经本人确认的作业附件提交",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -25,6 +25,7 @@
     "@modelcontextprotocol/sdk": "1.32.2",
     "domhandler": "6.0.1",
     "htmlparser2": "12.0.0",
+    "playwright-core": "1.66.1",
     "tough-cookie": "6.1.1",
     "zod": "4.6.7"
   },
