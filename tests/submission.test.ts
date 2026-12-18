@@ -73,6 +73,7 @@ test('加密预览，取消和变更不上传，成功仅一次并核实，异�
     calls++
     if (mode==='stop') throw new StopScan('要求人工验证')
     if (mode==='lost') throw new Error('private URL')
+    if (mode==='pending') return
     status='待批阅'
   }}
   async function preview(){
@@ -131,12 +132,30 @@ test('加密预览，取消和变更不上传，成功仅一次并核实，异�
   assert.ok('verified' in lost && !lost.verified)
   assert.doesNotMatch(JSON.stringify(lost),/private/)
   assert.equal(calls,2)
+  mode='pending'
+  const pending=await send(await preview())
+  assert.ok('verified' in pending && !pending.verified && pending.status==='未交')
+  assert.equal(calls,3)
   mode='stop'
   await assert.rejects(send(await preview()),/人工验证/)
   const before=visits
   await assert.rejects(preview(),/暂停/)
   assert.equal(visits,before)
-  assert.equal(calls,3)
+  assert.equal(calls,4)
+})
+
+test('作业静态域仅允许 GET 脚本和样式，禁止导航和上传',()=>{
+  const url=new URL('https://mooc-res2.chaoxing.com/mooc-ans/js/common/jquery.min.js?v=1')
+  assert.equal(permitted(url,'GET',false),true)
+  assert.equal(permitted(url,'GET',true),false)
+  assert.equal(permitted(url,'POST',false),false)
+  assert.equal(permitted(new URL(url.href.replace('res2','res2-gray')),'GET',false),true)
+  const upload=new URL('https://mooc1.chaoxing.com/upload-ans/ueditorupload/attachment')
+  assert.equal(permitted(upload,'POST',false),true)
+  assert.equal(permitted(upload,'POST',true),false)
+  assert.equal(permitted(new URL(upload.href+'Other'),'POST',false),false)
+  for (const path of ['/upload','/mooc-ans/upload','/other/jquery.js','/mooc-ans/a.html'])
+    assert.equal(permitted(new URL(path,url),'GET',false),false)
 })
 
 test('提交页面限制主机、协议和路径',()=>{
@@ -144,6 +163,87 @@ test('提交页面限制主机、协议和路径',()=>{
   for (const url of ['https://evil.example/','http://mooc1.chaoxing.com/',link.replace('task','exam'),link.replace('mooc1','mooc1.evil')])
     assert.equal(permitted(new URL(url),'GET',true),false)
   assert.equal(permitted(new URL('https://evil.chaoxing.com/upload'),'POST',false),false)
+})
+
+test('新版编辑器仅认作答区本人刚上传的 PDF，题干模板和隐藏的追加入口不参与',{skip:process.platform!=='win32'},async t=>{
+  const browser=await chromium.launch({channel:'msedge',headless:true,chromiumSandbox:true})
+  t.after(()=>browser.close())
+  const page=await browser.newPage({serviceWorkers:'block'})
+  const task=link.replace('task','dowork')
+  const picker='https://mooc1.chaoxing.com/mooc-ans/mooc2/js/editor/dialogs/attachment_new/attachment.html'
+  const upload='https://mooc1.chaoxing.com/upload-ans/ueditorupload/attachment'
+  let mode='draft', uploads=0, confirmations=0
+  page.on('console',msg=>{if(msg.text()==='confirmed') confirmations++})
+  await page.context().route('**/*',r=>{
+    const url=r.request().url()
+    const html=(body:string)=>r.fulfill({contentType:'text/html; charset=utf-8',body})
+    if (url===task) return html(`<h1>报告</h1>题量：1<div class="questionLi">
+      <iframe class="attach-iframe" filename="教师模板.docx"></iframe>
+      <div class="eidtDiv"><textarea hidden id="answer1"></textarea>
+      <iframe id="ueditor_0" srcdoc="<body>${mode==='draft'?'草稿':''}</body>"></iframe>
+      <button title="附件" onclick="if ('${mode}'==='lateDraft') document.querySelector('#ueditor_0').contentDocument.body.innerText='草稿';document.querySelector('.edui-dialog').hidden=false">附件</button></div></div>
+      <div hidden class="edui-dialog edui-for-attachment_new"><iframe src="${picker}"></iframe></div>
+      <div class="sub-button"><a class="completeBtn" onclick="showQuestion()">提交</a></div>
+      <script>function showQuestion(){
+        if ('${mode}'==='verify') document.querySelector('#popDiv1').classList.add('verify-mask')
+        if ('${mode}'==='changed') document.querySelector('#ueditor_0').contentDocument.querySelector('iframe').setAttribute('objectid','changed')
+        document.querySelector('#popDiv1').hidden=false
+      }</script>
+      <div class="maskDiv" id="popDiv1" hidden><div class="popDiv">
+      <div class="popHead"><p>确认提交</p></div>
+      <p class="popWord">${mode==='unfinished'?'您还有未做完的题，确认提交吗？':mode==='other'?'提示：请先检查附件':'确认提交？'}</p>
+      <div class="popBottom"><a class="dialog_affrim" onclick="console.log('confirmed');location.href='prompt?workId=22'">提交</a>
+      <a class="dialog_cancle">取消</a></div></div></div>`)
+    if (url===base+'prompt?workId=22') return html(mode==='denied'?
+      '<p>提交失败，请重试。</p>':'<p>作业已提交成功！</p><div>等待教师批阅</div>')
+    if (url===picker) return html(`<span id="uploadDivId" class="current">本地文件</span>
+      <div id="uploadToastDiv"><div id="popLocal_Upload"><div id="pickfiles">
+      <input type="file"></div></div><div hidden id="pickfiles2"><input type="file"></div></div>
+      <script>document.querySelector('input').onchange=async function() {
+        const data=new FormData()
+        data.append('upfile',this.files[0])
+        await fetch('${upload}',{method:'POST',body:data})
+        const a=parent.document.querySelector('#ueditor_0').contentDocument.body
+        a.innerHTML='<iframe class="attach-iframe" module="insertAttach" objectid="abc" filetype="pdf" filename="${mode==='wrong'?'其他.pdf':file.name}"></iframe>'
+        parent.document.querySelector('.edui-dialog').hidden=true
+      }</script>`)
+    if (url===upload && r.request().method()==='POST') {
+      uploads++
+      return r.fulfill({status:mode==='failed'?500:200,json:{
+        state:mode==='rejected'?'ERROR':'SUCCESS',fileType:'.pdf',original:file.name,size:file.buffer.length,
+        url:'/example?objectId='+(mode==='different'?'xyz':'abc')}})
+    }
+    return r.abort()
+  })
+  const run=()=>operate(page,{...target,work:{...target.work,link:task}},file,()=>{})
+  await assert.rejects(run(),/选择文件前.*作答框为空/)
+  mode='lateDraft'
+  await assert.rejects(run(),/选择文件前.*作答框为空/)
+  assert.equal(uploads,0)
+  mode='failed'
+  await assert.rejects(run(),/上传成功响应/)
+  mode='wrong'
+  await assert.rejects(run(),/附件上传及作答区核验.*附件名称/)
+  mode='rejected'
+  await assert.rejects(run(),/未返回明确成功/)
+  mode='different'
+  await assert.rejects(run(),/附件名称、类型或标识/)
+  mode='changed'
+  await assert.rejects(run(),/页面提交与结果核验.*附件名称/)
+  mode='other'
+  await assert.rejects(run(),/确认提交的问题/)
+  mode='unfinished'
+  await assert.rejects(run(),/页面提交与结果核验.*完整性/)
+  mode='verify'
+  await assert.rejects(run(),StopScan)
+  assert.equal(confirmations,0)
+  mode='denied'
+  await assert.rejects(run(),/成功回执|提交失败/)
+  assert.equal(confirmations,1)
+  mode='ok'
+  await run()
+  assert.equal(uploads,10)
+  assert.equal(confirmations,2)
 })
 
 test('Edge 完全模拟单题附件、正式确认与回执，拒绝草稿、错题和多题',{skip:process.platform!=='win32'},async t=>{
@@ -168,8 +268,13 @@ test('Edge 完全模拟单题附件、正式确认与回执，拒绝草稿、错
   const simulate=()=>operate(page,target,file,()=>{})
   html='<h1>请完成人机验证</h1>'
   await assert.rejects(simulate(),StopScan)
-  for (html of [ok.replace('量：1','量：2'),ok.replace('<textarea>','<textarea>已有内容'),ok.replace('报告','另一份')]) {
-    await assert.rejects(simulate(),/核实/)
+  for (const [sample,error] of [
+    [ok.replace('量：1','量：2'),/选择文件前.*题量/],
+    [ok.replace('<textarea>','<textarea>已有内容'),/选择文件前.*草稿/],
+    [ok.replace('报告','另一份'),/选择文件前.*作业标题.*匹配 0 个/]
+  ] as const) {
+    html=sample
+    await assert.rejects(simulate(),error)
     assert.equal(await page.locator('input').inputValue(),'')
   }
   assert.equal(uploads,0)
