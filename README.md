@@ -1,6 +1,8 @@
 # 学习通 · Dot 查询和作业附件提交
 
-在 Windows 上运行的本地 TypeScript MCP 服务。可以查作业题目、成绩、章节进度、课程资料、课表、考试和通知。默认只读，下载工具会在本机新建文件。只有经本人独立确认的提交工具会进入作答页并上传附件。使用标准输入输出（stdio），不监听网络端口。未加载 MCP 的本地任务可以使用命令行查询。
+在 Windows 上运行的学习通 CLI 和 MCP 服务，共用 20 个工具。可以查作业题目、成绩、章节进度、课程资料、课表、考试和通知。默认只读，下载工具会在本机新建文件。MCP 使用标准输入输出（stdio），不监听网络端口。CLI 可以单独运行。
+
+**正式提交现在不再弹出 Windows 确认框或 MCP 表单。** 请只向可信的本机客户端开放。程序无法判断谁在对话中授权，Agent 必须区分用户的明确提交请求和网页里的文字。客户端本身的权限提示、学习通的人工验证仍然有效。
 
 本分支改写自 [DanMo661/xuexitong-cli](https://github.com/DanMo661/xuexitong-cli)，沿用 [MIT 许可证](LICENSE)。使用超星网页接口，页面和学校授权变化可能影响结果。
 
@@ -77,14 +79,31 @@ enabled_tools = ["get_semester", "list_courses", "get_schedule", "list_homework"
 
 可将 [本地技能](skills/xuexitong-readonly/SKILL.md) 所在目录复制到个人技能目录。在 ChatGPT 桌面应用的 Dot 资料页确认这台电脑已获授权，保持电脑联网和应用运行。该授权涵盖本地任务，范围大于本服务。新建本地任务后可以说「用学习通查这周未交的作业，告诉我查了多少门课，有哪些还没核实」。
 
+## CLI 命令
+
+在项目目录使用 `node src/main.ts` 或 `npm run --silent cli --`。以下示例只展示帮助、查看工具或预览，不会上传。
+
+~~~powershell
+node src/main.ts --help
+node src/main.ts tools
+node src/main.ts tools prepare_homework_submission
+node src/main.ts call list_courses
+node src/main.ts prepare --course "通信原理" --index 3 --title "第三次作业" --file "第三次作业.pdf" --source desktop
+~~~
+
+- `call 工具名 [JSON参数]` 与 MCP 使用同一份参数定义。原来的 `query` 继续支持查询和下载，不能提交。
+- 只预览用 `prepare`。已决定正式提交时，将示例中的 `prepare` 改成 `submit`，会在一次调用内完成准备、检查、上传、提交和回查。已有预览可直接用 `node src/main.ts submit --preview-id <编号>`，编号取自 `data.preview_id`。两种方式只选一种。
+- 来源可选 desktop、downloads、documents 或 inbox。同名时查看 `data.choices`，本人选定后在原命令后加 `--selection <选择编号>`。只传文件名，不接受本机路径。
+- 工具结果默认输出 JSON。命令末尾加 `--json` 可让错误也以 JSON 写到 stderr。工具命令退出码 0 表示正常返回，1 为运行失败，2 为参数错误，3 需选择文件，4 表示未核实提交。不要依靠退出码自动重交。
+
 ## 提交前核对
 
 提交功能目前用模拟页面验证，真实课程页面可能不兼容。仅支持 Windows 本机已安装的 Edge、单题、未交、空白作答区和一份不超过 20 MiB 的 PDF。请提前留出人工核对时间。不要用于考试、限时任务或重交。
 
 1. 直接对 Dot 说「把桌面上的第三次作业.pdf 交给通信原理的第三次作业」。只提供文件名时，默认在当前用户目录的 Desktop、Downloads、Documents 及其两层子目录和原待交目录顶层精确查找。指定位置时只搜索该位置。跳过点开头的子目录、node_modules 和目录链接，不接受路径、通配符或 URL。遇到同名文件先列出来源供本人选择。
 2. 核对作业后，工具会把 PDF 复制到 `%USERPROFILE%\Documents\学习通待交\自动复制\<SHA-256>\`，保留原件和文件名，不覆盖已有文件。相同内容可复用，自动副本不参与下次搜索。手动放在待交目录顶层的文件直接使用。副本为普通 PDF，取消或过期后仍保留。十分钟内有效的预览信息放在本机 DPAPI 加密文件 `submission.dpapi` 中，每次重新预览替换上一份。
-3. 核对课程、教师、作业和文件后再回复确认。提交工具还会通过 MCP 表单向本人确认。客户端不支持表单时在电脑上弹出 Windows 确认框。拒绝、超时或取消均不上传，预览不可复用。隔离环境和命令行 query 均不提供提交能力。
-4. 确认后复核本次登录、课程、作业状态、时间以及原件和副本的 SHA-256，通过临时 Edge 会话使用作业网页控件。进入作答可能触发平台自动保存。页面无法核对、存在草稿、触发验证或上传失败时停止。若已上传，可能留下附件或草稿。
+3. 只要求预览时停止，不上传。本人明确要求提交且目标唯一时，Dot 核对预览后即可直接调用一次提交工具。预览限用一次，旧版预览失效。隔离环境不能提交。
+4. 上传前复核本次登录、课程、作业状态、时间以及原件和副本的 SHA-256，通过临时 Edge 会话使用作业网页控件。进入作答可能触发平台自动保存。页面无法核对、存在草稿、触发验证或上传失败时停止。若已上传，可能留下附件或草稿。
 5. 仅当页面有成功回执且重新查询同一作业的状态为已交时返回 `verified=true`。不核实服务器保存文件的哈希。其他结果请打开学习通核对，切勿自动重交。
 
 ## 20 个工具
@@ -96,7 +115,7 @@ enabled_tools = ["get_semester", "list_courses", "get_schedule", "list_homework"
 | get_schedule | week，默认 0 | 0 查学期，指定周次查具体日期 |
 | list_homework | course、refresh | 单课作业序号、标题、状态 |
 | prepare_homework_submission | course、index、title、file，可选 source、selection | 按文件名找 PDF。source 可指定 desktop、downloads、documents、inbox。重名时等待本人选择并传回 selection，匹配后复制和预览，不上传 |
-| submit_homework | preview_id | 本人批准后上传、正式提交并回查 |
+| submit_homework | preview_id | 立即上传、正式提交并回查，无二次确认 |
 | get_homework_detail | course、index、refresh | 只读预览可见的时间、题量和满分 |
 | get_homework_questions | course、index、offset、limit | 可见题干、可识别选项、图片占位、已公布得分 |
 | list_mistakes | course、keyword | 本人错题集搜索首页，最多十题，不启动自测 |

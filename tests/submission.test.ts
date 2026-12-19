@@ -6,11 +6,10 @@ import { tmpdir } from 'node:os'
 import { CookieJar } from 'tough-cookie'
 import { chromium } from 'playwright-core'
 import { School, StopScan, endpoints } from '../src/http.ts'
-import { readPdf, submission, submissionTools, workId, type Target } from '../src/submission.ts'
+import { readPdf, submission, submissionTools, submitDirect, workId, type Target } from '../src/submission.ts'
 import { operate, permitted } from '../src/submit-page.ts'
-import { approve } from '../src/approve.ts'
 import { readProtected, writeProtected } from '../src/security.ts'
-import type { Server } from '@modelcontextprotocol/sdk/server/index.js'
+import { command, resultCode } from '../src/cli.ts'
 
 const pdf=Buffer.from('%PDF-1.7\nDemo\n%%EOF')
 const a={course:'示例课程',title:'报告',file:'报告.pdf',index:1}
@@ -33,18 +32,6 @@ test('仅接受单个 PDF 和稳定作业标识，拒绝注入、路径和伪确
   } finally {await rm(d,{recursive:true,force:true})}
 })
 
-test('只有客户端明确勾选本人确认才批准，取消、超时和中断均拒绝',async()=>{
-  const controller=new AbortController()
-  let result:unknown
-  const server={getClientCapabilities:()=>({elicitation:{form:{}}}),elicitInput:async()=>result} as unknown as Server
-  for (result of [null,{action:'decline',content:{confirm:true}},{action:'accept',content:{confirm:false}}])
-    assert.equal(await approve(server,'模拟',controller.signal),false)
-  result={action:'accept',content:{confirm:true}}
-  assert.equal(await approve(server,'模拟',controller.signal),true)
-  controller.abort()
-  assert.equal(await approve(server,'模拟',controller.signal),false)
-})
-
 test('加密预览，取消和变更不上传，成功仅一次并核实，异常不重交，验证停止', {skip:process.platform!=='win32'},async t=>{
   const home=await mkdtemp(join(await realpath(tmpdir()),'xxt-submit-'))
   t.after(()=>rm(home,{recursive:true,force:true}))
@@ -52,7 +39,7 @@ test('加密预览，取消和变更不上传，成功仅一次并核实，异�
   await mkdir(dir)
   const path=join(home,'preview')
   await writeFile(join(dir,a.file),pdf)
-  let status='未交',id='22',calls=0,yes=false,mode='ok',visits=0,invalidated=0
+  let status='未交',id='22',calls=0,mode='ok',visits=0,invalidated=0
   const s=new School(new CookieJar(),async url=>{
     visits++
     const key=url.origin+url.pathname
@@ -64,12 +51,7 @@ test('加密预览，取消和变更不上传，成功仅一次并核实，异�
     if (key===base+'task') return {status:302,location:base+'dowork',body:''}
     throw new Error('不应进入作答页')
   })
-  const actions={path,home,confirm:async(text:string)=>{
-    assert.match(text,/来源　桌面/)
-    assert.match(text,/示例课程/)
-    assert.ok(text.includes(a.file))
-    return yes
-  },invalidate:async()=>{invalidated++},deliver:async()=>{
+  const actions={path,home,invalidate:async()=>{invalidated++},deliver:async()=>{
     calls++
     if (mode==='stop') throw new StopScan('要求人工验证')
     if (mode==='lost') throw new Error('private URL')
@@ -90,7 +72,8 @@ test('加密预览，取消和变更不上传，成功仅一次并核实，异�
   const other=join(home,'Downloads')
   await mkdir(other)
   await writeFile(join(other,a.file),Buffer.from('%PDF-1.7\nOther\n%%EOF'))
-  const ambiguous=await submission(s,'prepare_homework_submission',a,actions)
+  const ambiguous=await submitDirect(s,a,actions)
+  assert.equal(resultCode(ambiguous),3)
   assert.ok('choices' in ambiguous && ambiguous.choices?.length===2)
   assert.equal('preview_id' in ambiguous,false)
   assert.equal(visits,0)
@@ -107,9 +90,10 @@ test('加密预览，取消和变更不上传，成功仅一次并核实，异�
   await assert.rejects(send(stale),/失效/)
   await writeProtected(path,{...original,binding:'other-session'})
   await assert.rejects(send(stale),/失效/)
+  await writeProtected(path,{...original,version:1})
+  await assert.rejects(send(stale),/没有可用预览/)
   const first=await preview()
-  await assert.rejects(send(first),/未获得/)
-  yes=true
+  await assert.rejects(submission(s,'submit_homework',first,{...actions,signal:AbortSignal.abort()}),/取消/)
   await assert.rejects(send(first))
   const second=await preview()
   await writeFile(join(dir,a.file),Buffer.from('%PDF-1.7\nEdit\n%%EOF'))
@@ -127,21 +111,32 @@ test('加密预览，取消和变更不上传，成功仅一次并核实，异�
   assert.equal(calls,1)
   assert.equal(invalidated,1)
   status='未交'
+  const cli=command(['submit','--course',a.course,'--title',a.title,'--index','1','--file',a.file])
+  assert.equal(cli.direct,true)
+  const direct=await submitDirect(s,cli.input,actions)
+  assert.ok('verified' in direct && direct.verified)
+  assert.equal(resultCode(direct),0)
+  assert.equal(calls,2)
+  await assert.rejects(readFile(path),{code:'ENOENT'})
+  await assert.rejects(submitDirect(s,a,actions),/已交/)
+  assert.equal(calls,2)
+  status='未交'
   mode='lost'
   const lost=await send(await preview())
   assert.ok('verified' in lost && !lost.verified)
   assert.doesNotMatch(JSON.stringify(lost),/private/)
-  assert.equal(calls,2)
+  assert.equal(resultCode(lost),4)
+  assert.equal(calls,3)
   mode='pending'
   const pending=await send(await preview())
   assert.ok('verified' in pending && !pending.verified && pending.status==='未交')
-  assert.equal(calls,3)
+  assert.equal(calls,4)
   mode='stop'
   await assert.rejects(send(await preview()),/人工验证/)
   const before=visits
   await assert.rejects(preview(),/暂停/)
   assert.equal(visits,before)
-  assert.equal(calls,4)
+  assert.equal(calls,5)
 })
 
 test('作业静态域仅允许 GET 脚本和样式，禁止导航和上传',()=>{

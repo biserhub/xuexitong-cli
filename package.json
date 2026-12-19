@@ -2,7 +2,7 @@
   "name": "xuexitong-dot",
   "version": "1.0.0",
   "private": true,
-  "description": "面向 Dot 的学习通查询和经本人确认的作业附件提交",
+  "description": "面向 Dot 的学习通 CLI 与 MCP，支持查询、下载和按本人要求提交作业附件",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -10,6 +10,7 @@
   },
   "scripts": {
     "start": "node src/main.ts stdio",
+    "cli": "node src/main.ts",
     "signin": "node src/main.ts signin",
     "signout": "node src/main.ts signout",
     "clear-cache": "node src/main.ts clear-cache",

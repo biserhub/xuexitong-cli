@@ -128,6 +128,9 @@ test('stdio 只列授权工具，拒绝未知工具、密码和任意 URL，缺�
     args:[resolve('src/main.ts'),'stdio'],cwd:dir,env:{LOCALAPPDATA:dir}}))
   try {
     const list = (await client.listTools()).tools
+    const cli=spawnSync(process.execPath,['src/main.ts','tools'],{encoding:'utf8'})
+    assert.equal(cli.status,0)
+    assert.deepEqual(JSON.parse(cli.stdout),list)
     assert.deepEqual(list.map(t=>t.name).sort(),['list_courses','list_homework','get_homework_detail',
       'get_homework_deadlines','get_schedule','list_exams','list_notices','get_notice_detail',
       'list_mistakes','get_homework_questions','get_grades','get_exam_scores','list_chapters',
