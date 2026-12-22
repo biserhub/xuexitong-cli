@@ -5,6 +5,9 @@ import { School, endpoints, type Transport } from '../src/http.ts'
 import { chapters, questions, courseScore, workScore } from '../src/learning.ts'
 import { exams } from '../src/parse.ts'
 import { tools } from '../src/study.ts'
+import { imageBlocks } from '../src/question-media.ts'
+import { fetchFile, fileProblem } from '../src/materials.ts'
+import type { IncomingMessage } from 'node:http'
 
 const ok=(body:string)=>({status:200,body})
 const course='测试课'
@@ -39,6 +42,100 @@ test('题干与选项独立，图片占位，不输出答案、脚本或链接',
   const r=await tools.get_homework_questions.run(fixture(async()=>ok(head+content)),{course,index:1})
   assert.match(JSON.stringify(r),/"fullScore":10.5/)
 })
+test('已交回看：aiArea 中仅取题干、选项和题图，排除学生答案、批阅和 AI 反馈',async()=>{
+  const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+  const img='<img src="data:image/png;base64,'+png+'">'
+  const trap='<span class="qtContent">secret'+img+'</span><div class="option-content">secret</div>'
+  const html=head+'<div class="questionLi"><div class="aiArea"><div class="aiAreaContent">'+
+    '<div class="mark_answer">'+trap+'</div><div class="aiAreaFeedback">'+trap+'</div>'+
+    '<h3 class="mark_name"><span class="qtContent workTextWrap"><p>读图</p>'+img+'<span hidden>'+img+'</span></span></h3>'+
+    '<div class="option-content">示意图'+img+'</div><div class="work-ai-feedback-fallback">'+trap+'</div>'+
+    '<div class="stuAnswerContent">'+trap+'</div>'+img+'</div></div></div>'
+  const result=questions(html,0,5,1)
+  assert.equal(result.items[0].stem,'读图 [图片或附件]')
+  assert.deepEqual(result.items[0].options,['示意图 [图片或附件]'])
+  assert.equal(result.items[0].media,2)
+  const s=fixture(async()=>ok(html))
+  const plain=await tools.get_homework_questions.run(s,{course,index:1})
+  assert.equal(imageBlocks(plain).length,0)
+  const withPictures=await tools.get_homework_questions.run(s,{course,index:1,include_images:true})
+  assert.deepEqual(imageBlocks(withPictures).map(b=>b.data),[png,png])
+  assert.doesNotMatch(JSON.stringify(withPictures),/secret|base64|iVBOR|https:|"path"/)
+  assert.match(JSON.stringify(withPictures),/"imageIndex":2/)
+})
+
+test('已交题图回看核对状态和指定标题，不对未交或错位作业发详情请求',async()=>{
+  let hits=0
+  const s=fixture(async()=>{hits++;return ok(head+content)})
+  await assert.rejects(tools.get_homework_questions.run(s,{course,index:2,include_images:true}),/已交/)
+  await assert.rejects(tools.get_homework_questions.run(s,{course,index:1,title:'另一份作业',include_images:true}),/标题/)
+  assert.equal(hits,0)
+})
+
+test('题图响应区分验证、限流、跳转、大小和格式，错误不含地址或签名',()=>{
+  const binary={'content-type':'application/octet-stream','content-encoding':'identity'}
+  assert.equal(fileProblem(200,binary,true),null)
+  assert.equal(fileProblem(200,{'content-type':'image/png; charset=UTF-8'},true),null)
+  for (const status of [403,429]) assert.match(fileProblem(status,binary,true)!,/限制/)
+  assert.match(fileProblem(302,{location:'https://example.invalid/antispiderShowVerify.ac'},true)!,/验证/)
+  const redirect=fileProblem(302,{location:'https://example.invalid/secret'},true)!
+  assert.match(redirect,/未跟随/)
+  assert.doesNotMatch(redirect,/secret|https/)
+  assert.match(fileProblem(200,{'content-type':'text/html'},true)!,/网页/)
+  assert.match(fileProblem(200,{'content-type':'image/webp'},true)!,/格式/)
+  assert.match(fileProblem(200,{...binary,'content-length':'3145729'},true)!,/3 MiB/)
+  assert.match(fileProblem(200,{...binary,'content-encoding':'br'},true)!,/编码/)
+})
+
+test('仅题图可跟随一次受信 HTTPS 同图 301，其他跳转均停止',async()=>{
+  const start=new URL('https://p.ananas.chaoxing.com/star3/origin/abc12345.png?ticket=private')
+  const target='https://p.chaoxing.com/star3/origin/abc12345.png'
+  const sent:string[]=[]
+  const redirect=(location:string,code=301,loop=false)=>async (url:URL)=>{
+    sent.push(url.href)
+    const move=sent.length===1 || loop
+    return {statusCode:move ? code : 200,headers:move ? {location} : {'content-type':'image/png'},destroy(){}} as IncomingMessage
+  }
+  const ok=await fetchFile(start,true,redirect(target))
+  assert.deepEqual(sent,[start.href,target])
+  assert.equal(ok.statusCode,200)
+  const id='0123456789abcdef'.repeat(2)
+  const old=new URL('https://p.ananas.chaoxing.com/star3/origin/'+id+'.png')
+  const current='/star4/'+id+'/origin.png'
+  sent.length=0
+  await fetchFile(old,true,redirect(current))
+  assert.deepEqual(sent,[old.href,old.origin+current])
+  for (const bad of [current.replace(id,'a'.repeat(32)),current.replace('origin','answer'),current+'/next']) {
+    sent.length=0
+    await assert.rejects(fetchFile(old,true,redirect(bad)),/题图/)
+    assert.equal(sent.length,1)
+  }
+  for (const bad of [start.href,target.replace('https:','http:'),target.replace('p.chaoxing.com','example.org'),
+    target.replace('abc12345','another1'),target.replace('origin','dowork'),target+'?captcha=1',
+    target.replace('p.chaoxing','user@p.chaoxing'),'https://[']) {
+    sent.length=0
+    await assert.rejects(fetchFile(start,true,redirect(bad)),/题图|验证/)
+    assert.equal(sent.length,1)
+  }
+  sent.length=0
+  await assert.rejects(fetchFile(start,true,redirect(target,301,true)),/未跟随/)
+  assert.equal(sent.length,2)
+  sent.length=0
+  await assert.rejects(fetchFile(start,true,redirect(target,302)),/未跟随/)
+  assert.equal(sent.length,1)
+  sent.length=0
+  await assert.rejects(fetchFile(new URL('https://d0.cldisk.com/download/example'),false,redirect(target)),/未跟随/)
+  assert.equal(sent.length,1)
+})
+
+test('错误的题图保留题干并返回停止原因，不请求后续资源',async()=>{
+  const html=head+'<div class="questionLi"><p class="qtContent">图示<img src="data:image/png;base64,PHNjcmlwdD4="></p></div>'
+  const result=await tools.get_homework_questions.run(fixture(async()=>ok(html)),{course,index:1,include_images:true})
+  assert.match(JSON.stringify(result),/图示/)
+  assert.match(JSON.stringify(result),/"stopped":".*格式/)
+  assert.deepEqual(imageBlocks(result),[])
+})
+
 test('未交题目需要作答时禁止跟随，即使请求题干也不能进入',async()=>{
   let hits=0
   const s=fixture(async()=>{hits++;return {status:302,location:root+'dowork',body:''}})

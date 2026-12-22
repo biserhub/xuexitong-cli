@@ -37,7 +37,7 @@ async function limited(stream:AsyncIterable<Buffer>,max:number) {
   return Buffer.concat(chunks)
 }
 
-export async function resources(nodes:Map<Element,number>,opts:{include_images:boolean,download_attachments:boolean},
+export async function resources(nodes:Map<Element,number>,opts:{include_images:boolean,download_attachments:boolean,memoryOnly?:boolean},
   root=join(homedir(),'Downloads'),fetch=fetchFile) {
   const files:Resource[]=[],images:Picture[]=[]
   let total=0,imageBytes=0,attempts=0
@@ -81,14 +81,19 @@ export async function resources(nodes:Map<Element,number>,opts:{include_images:b
     if (image) {
       imageBytes+=data.length
       const prefix=data.subarray(0,8).toString('hex')
-      if (prefix==='89504e470d0a1a0a') suffix='.png'
-      else if (prefix.startsWith('ffd8ff')) suffix='.jpg'
-      else throw new SafeError('题图格式不受支持，已停止。')
+      if (prefix==='89504e470d0a1a0a' && data.length>=45 &&
+          data.toString('ascii',12,16)==='IHDR' && data.subarray(-12).toString('hex')==='0000000049454e44ae426082')
+        suffix='.png'
+      else if (prefix.startsWith('ffd8ff') && data.length>=12 && data.readUInt16BE(data.length-2)===0xffd9)
+        suffix='.jpg'
+      else throw new SafeError('题图格式不受支持或文件不完整，已停止。')
     }
-    const saved=await saveDocument(root,image ? '题'+question+'-图'+(images.length+1) : name.slice(0,-ext.length),
-      suffix,(async function*(){yield data})(),data.length)
-    row.path=saved.path
-    row.bytes=saved.bytes
+    if (!opts.memoryOnly) {
+      const saved=await saveDocument(root,image ? '题'+question+'-图'+(images.length+1) : name.slice(0,-ext.length),
+        suffix,(async function*(){yield data})(),data.length)
+      row.path=saved.path
+    }
+    row.bytes=data.length
     if (image) {
       images.push({type:'image',mimeType:suffix==='.png'?'image/png':'image/jpeg',data:data.toString('base64')})
       row.imageIndex=images.length

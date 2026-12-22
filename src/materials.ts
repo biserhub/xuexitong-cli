@@ -111,30 +111,66 @@ export function checkFileUrl(url:URL) {
 }
 
 const maxBytes=100*1024*1024
-// CDN 独立连接，无 Cookie、无二次跳转。失败时不转发任何地址或响应。
+// CDN 独立连接，不带 Cookie。题图只允许同一图片在指定静态域间永久迁移一次。
 export function checkPicture(url:URL) {
+  // star3 将图片编号放在尺寸后面，star4 则将编号置于尺寸前面。
+  const id=url.pathname.match(/^\/star\d?\/(?:origin|original|[0-9]+(?:_[0-9]+)?)\/([a-zA-Z0-9_-]{8,128})(?:\.(?:jpg|jpeg|png))?$/i)?.[1] ??
+    url.pathname.match(/^\/star4\/([a-f0-9]{32})\/(?:origin|original|[0-9]+(?:_[0-9]+)?)(?:\.(?:jpg|jpeg|png))?$/i)?.[1]
   if (!['https://p.ananas.chaoxing.com','https://p.chaoxing.com','https://image.chaoxing.com'].includes(url.origin) ||
-      url.username || url.password || url.hash || url.href.length>4096 ||
-      !/^\/star\d?\/(?:origin|original|[0-9]+(?:_[0-9]+)?)\/[a-zA-Z0-9_-]{8,128}(?:\.(?:jpg|jpeg|png))?$/i.test(url.pathname))
+      url.username || url.password || url.hash || url.href.length>4096 || !id)
     throw new SafeError('题图地址不在允许范围内。')
+  return id
 }
 
-export function fetchFile(url:URL,picture=false) {
-  if (picture) checkPicture(url)
-  else checkFileUrl(url)
+// 只返回固定类别，不将带签名的地址、响应正文或任意响应头交给客户端。
+export function fileProblem(status:number|undefined,h:import('node:http').IncomingHttpHeaders,picture:boolean) {
+  if (status===403 || status===429) return '平台限制文件访问（HTTP '+status+'），已停止。'
+  if (status && status>=300 && status<400) {
+    if (/antispiderShowVerify\.ac|captcha/i.test(h.location||'')) return '文件请求需要人工验证，已停止。'
+    return '文件服务返回跳转（HTTP '+status+'），未跟随。'
+  }
+  if (status!==200) return '文件服务响应异常（HTTP '+(status??'未知')+'），已停止。'
+  const mime=(h['content-type']??'').split(';')[0].trim().toLowerCase()
+  if (/html|json|xml\b/.test(mime)) return '文件服务返回网页或提示信息，请在学习通核实是否需要验证。'
+  if (h['content-encoding'] && h['content-encoding'].toLowerCase()!=='identity')
+    return '文件响应使用了不支持的内容编码，已停止。'
+  if (Number(h['content-length'])>(picture ? 3*1024*1024 : maxBytes))
+    return picture ? '题图超过 3 MiB，已停止。' : '文件超过 100 MiB，已停止。'
+  // 部分静态资源仅声明二进制类型，仍须由题图读取器核实文件头和完整性。
+  if (picture && !/^(?:image\/(?:png|x-png|jpeg|jpg|pjpeg)|application\/octet-stream|binary\/octet-stream)$/.test(mime))
+    return '题图响应格式不受支持，仅支持 PNG 或 JPEG，已停止。'
+  return null
+}
+
+function requestFile(url:URL,picture:boolean,signal:AbortSignal) {
   return new Promise<import('node:http').IncomingMessage>((resolve,reject)=>{
-    const req=request(url,{signal:AbortSignal.timeout(90000),
-      headers:{Referer:'https://pan-yz.chaoxing.com/','Accept-Encoding':'identity'}},res=>{
-      if (res.statusCode!==200 || /html|json|xml\b/i.test(res.headers['content-type']||'') ||
-          (picture && !/^image\/(png|jpeg)(?:;|$)/i.test(res.headers['content-type']||'')) ||
-          Number(res.headers['content-length'])>maxBytes || res.headers['content-encoding']) {
-        res.destroy()
-        reject(new StopScan('文件响应异常、被限制或超过 100 MiB，已停止下载。'))
-      } else resolve(res)
-    })
+    const req=request(url,{signal,
+      headers:{Referer:picture?'https://mooc1.chaoxing.com/':'https://pan-yz.chaoxing.com/',
+        ...(picture ? {Accept:'image/png,image/jpeg'} : {}),'Accept-Encoding':'identity'}},resolve)
     req.on('error',reject)
     req.end()
   })
+}
+
+export async function fetchFile(url:URL,picture=false,send=requestFile) {
+  const imageId=picture ? checkPicture(url) : checkFileUrl(url)
+  const signal=AbortSignal.timeout(90000)
+  let res=await send(url,picture,signal)
+  if (picture && res.statusCode===301 && res.headers.location) {
+    res.destroy()
+    const location=res.headers.location
+    if (/antispiderShowVerify\.ac|captcha/i.test(location)) throw new StopScan('文件请求需要人工验证，已停止。')
+    const next=URL.parse(location,url)
+    if (!next || next.href===url.href) throw new StopScan('题图跳转地址无效或重复，已停止。')
+    if (checkPicture(next)!==imageId) throw new StopScan('题图跳转与原图不符，已停止。')
+    res=await send(next,true,signal)
+  }
+  const problem=fileProblem(res.statusCode,res.headers,picture)
+  if (problem) {
+    res.destroy()
+    throw new StopScan(problem)
+  }
+  return res
 }
 
 export async function saveDocument(root:string,name:string,ext:string,stream:AsyncIterable<Buffer>,expected?:number) {

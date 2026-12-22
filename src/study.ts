@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import type { Element } from 'domhandler'
+import { resources } from './question-media.ts'
 import { School, StopScan } from './http.ts'
 import { viewSchema, viewWork } from './view-work.ts'
 import { setTimeout as pause } from 'node:timers/promises'
@@ -252,8 +254,9 @@ async function overview(s:School,query:string,offset:number,limit:number,options
     nextOffset:!stopped && offset+limit<all.length ? offset+limit : null}
 }
 
-function tool<T extends z.ZodObject>(description:string,schema:T, run:(s:School,args:z.output<T>)=>Promise<unknown>) {
-  return {description,schema, run:(s:School,args:unknown)=>run(s,schema.parse(args))}
+type Client='mcp'|'cli'
+function tool<T extends z.ZodObject>(description:string,schema:T, run:(s:School,args:z.output<T>,client:Client)=>Promise<unknown>) {
+  return {description,schema, run:(s:School,args:unknown,client:Client='mcp')=>run(s,schema.parse(args),client)}
 }
 const course = z.string().trim().min(1).max(200)
 const refresh=z.boolean().default(false)
@@ -301,16 +304,38 @@ export const tools = {
   list_exams:tool('查询考试安排，不进入考试',z.strictObject({}),async s=>exams(await s.read('exams'))),
   get_exam_scores:tool('仅按需查询考试列表公开分数，null 表示未知，不进入考试',z.strictObject({}),
     async s=>exams(await s.read('exams'),true)),
-  get_homework_questions:tool('按作业列表序号读取可预览题干、选项和已公布得分，不进入作答。',z.strictObject({
-    course,index:z.number().int().positive(),offset,limit
-  }),async(s,a)=>{
+  get_homework_questions:tool('只读预览题干、选项和已公布得分，不进入作答。已交作业需要题图时加 include_images=true，建议传完整 title 核对。MCP 返回图像块，CLI 将图片保存到下载目录。',z.strictObject({
+    course,index:z.number().int().positive(),offset,limit,title:z.string().trim().min(1).max(140).optional(),
+    include_images:z.boolean().default(false)
+  }),async(s,a,client)=>{
+    if (s.cache.data.checkpoint) throw new SafeError('上轮查询中断，请先处理学习通验证。')
     const [c]=await select(s,a.course,true)
     const item=(await homework(s,c))[a.index-1]
     if (!item) throw new SafeError('请核对列表中的作业序号。')
+    if (a.title && item.title!==a.title) throw new SafeError('作业标题与最新列表不一致，已停止。')
+    if (a.include_images && !/^(已交|已提交|待批阅|已完成|已批阅|已批改)$/.test(item.status))
+      throw new SafeError('题图回看仅限已交作业，未进入作答页。')
     const html=await s.detail(item.link)
     const meta=detail(html,Date.now())
-    return {course:c.name,...summary(item),score:workScore(html),fullScore:meta.fullScore,
-      ...questions(html,a.offset,a.limit,meta.questions)}
+    const nodes=new Map<Element,number>()
+    const result=questions(html,a.offset,a.limit,meta.questions,(_block,number,images)=>{
+      for (const img of images) {
+        if (nodes.size>=100) break
+        nodes.set(img,number)
+      }
+    })
+    const base={course:c.name,...summary(item),score:workScore(html),fullScore:meta.fullScore,...result}
+    if (!a.include_images) return base
+    let media
+    try {
+      media=await resources(nodes,{include_images:true,download_attachments:false,memoryOnly:client==='mcp'})
+    } catch (e) {
+      return {...base,stopped:message(e),warning:'已停止读取题图，保留题干。请勿自动重试。'}
+    }
+    const complete=result.visible>0 && media.files.length===result.items.reduce((count,q)=>count+q.media,0) &&
+      media.files.every(f=>f.imageIndex) && result.items.every(q=>q.stem && !q.truncated) &&
+      (meta.questions===null || meta.questions===result.visible)
+    return {...base,...media,warning:complete ? null : result.warning}
   }),
   view_homework:tool('仅本人指定查看某份未交作业时使用完整课程名、列表序号和原题名，可进入普通作答页。include_draft 查看已有草稿，include_images 获取题图，download_attachments 下载题目文件。遇 needsConfirmation 须先询问本人风险，获准后原参数加 risk_ref。不得自动重试、填写或提交。',viewSchema,async(s,a)=>{
     if (s.cache.data.checkpoint) throw new SafeError('上轮查询中断，请先处理学习通验证。')

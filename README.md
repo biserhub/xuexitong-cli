@@ -106,6 +106,16 @@ node src/main.ts prepare --course "通信原理" --index 3 --title "第三次作
 4. 上传前复核本次登录、课程、作业状态、时间以及原件和副本的 SHA-256，通过临时 Edge 会话使用作业网页控件。进入作答可能触发平台自动保存。页面无法核对、存在草稿、触发验证或上传失败时停止。若已上传，可能留下附件或草稿。
 5. 仅当页面有成功回执且重新查询同一作业的状态为已交时返回 `verified=true`。不核实服务器保存文件的哈希。其他结果请打开学习通核对，切勿自动重交。
 
+## 回看已交作业
+
+先用 `list_homework` 核对课程名、序号和作业标题。用 `get_homework_questions` 查看题干和选项，默认只显示图片占位。需要看题图时传 `include_images=true`，建议同时传入原样标题 `title`，避免列表顺序变化后读错作业。
+
+~~~powershell
+node src/main.ts query get_homework_questions '{"course":"示例课程","index":1,"title":"练习一","include_images":true}'
+~~~
+
+回看只读预览，不进入作答或重做页。仅提取当前页可识别的题干和选项中的图片，排除学生答案、批阅和 AI 反馈。MCP 直接返回图像块，用 `files[].imageIndex` 从 1 开始对应图片，不在本地保存。CLI 会将图片保存到 `Downloads/Xuexitong` 并返回路径。单次最多尝试 12 张，单图最多 3 MiB，合计最多 6 MiB。取图中断时保留题干，检查 `stopped` 和 `warning`，不要自动重试。
+
 ## 查看指定未交作业
 
 先用 `list_homework` 核对完整课程名、序号和原样标题。通常用 `get_homework_questions` 预览即可。仅当本人指定要看这份作业、预览不足时，才用独立工具 `view_homework`。只查日期可以按完整课程名和标题匹配发布或改期通知，无须进入作答页。
@@ -117,7 +127,7 @@ node src/main.ts query view_homework '{"course":"示例课程","index":1,"title"
 - 仅使用 GET 和静态 HTML，不执行脚本、模拟点击、填写、保存、上传或提交。作答页的 GET 本身仍可能触发平台计时、访问记录或草稿创建。能提前识别的限时、考试、目标不符及验证会停止。进入后才出现风险标记时立即停止，无法撤销平台已记录的访问。
 - 计时未知时返回 `needsConfirmation=true`，不请求作答页。Agent 需说明风险，取得本人同意后，五分钟内用原参数加 `risk_ref` 再查一次。编号绑定会话、作业和参数，不能用于提交。程序无法验证对话中是谁表示同意，禁止自动确认。动态页面、缺少标识或需点击开始的作业可能无法读取。
 - `include_draft` 仅返回本页可识别的已有文本、勾选位置和草稿附件名。默认关闭。题干与草稿不进入摘要缓存。查看接口不接收答案、路径、URL 或提交编号。
-- `include_images` 获取受支持的 PNG/JPEG 题图，MCP 额外返回图像块。`download_attachments` 下载可识别的题目文件直链。两项默认关闭，启用后文件保存在本机 `Downloads/Xuexitong`，不会自动打开或删除。仅支持指定静态域或内嵌图片及允许的文件域，不向资源传 Cookie，不跟随重定向。仅有 iframe 或动态入口时可能只返回名称。
+- `include_images` 获取受支持的 PNG/JPEG 题图，MCP 额外返回图像块。`download_attachments` 下载可识别的题目文件直链。两项默认关闭，启用后文件保存在本机 `Downloads/Xuexitong`，不会自动打开或删除。仅支持指定静态域或内嵌图片及允许的文件域，不向资源传 Cookie。回看和查看题图都只允许同一图片编号在指定 HTTPS 静态域间跳转一次（HTTP 301），附件不跟随跳转。仅有 iframe 或动态入口时可能只返回名称。
 - 每次最多尝试 12 份资源，共 32 MiB，单附件最多 20 MiB，单图最多 3 MiB，图片合计最多 6 MiB。以 `files` 核对实际保存结果。出现验证或错误时不要重试。此工具有访问和下载副作用，MCP 不标为只读或幂等。
 
 ## 21 个工具
@@ -131,7 +141,7 @@ node src/main.ts query view_homework '{"course":"示例课程","index":1,"title"
 | prepare_homework_submission | course、index、title、file，可选 source、selection | 按文件名找 PDF。source 可指定 desktop、downloads、documents、inbox。重名时等待本人选择并传回 selection，匹配后复制和预览，不上传 |
 | submit_homework | preview_id | 立即上传、正式提交并回查，无二次确认 |
 | get_homework_detail | course、index、refresh | 只读预览可见的时间、题量和满分 |
-| get_homework_questions | course、index、offset、limit | 可见题干、可识别选项、图片占位、已公布得分 |
+| get_homework_questions | course、index，可选 title、offset、limit、include_images | 可见题干、选项、已公布得分，已交作业可按需读取题图 |
 | view_homework | course、index、title，按需加查看选项或 risk_ref | 显式查看指定作业，支持题图、题目文件、草稿和分页 |
 | list_mistakes | course、keyword | 本人错题集搜索首页，最多十题，不启动自测 |
 | get_grades | course、offset、limit、include_overall | 已批阅作业可见分数，按需另查公开总评 |

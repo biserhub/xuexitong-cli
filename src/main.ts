@@ -24,7 +24,7 @@ async function runSubmission(name:string,input:unknown,signal?:AbortSignal,direc
   })
 }
 
-async function run(name:string,input:unknown,signal?:AbortSignal,direct=false) {
+async function run(name:string,input:unknown,client:'mcp'|'cli',signal?:AbortSignal,direct=false) {
   if (Object.hasOwn(submissionTools,name)) return runSubmission(name,input,signal,direct)
   if (!Object.hasOwn(tools,name)) throw new UsageError('不支持的工具。')
   const tool = tools[name as keyof typeof tools]
@@ -33,13 +33,13 @@ async function run(name:string,input:unknown,signal?:AbortSignal,direct=false) {
   const summary=snapshotOnly(name,input)
   if (isolated && (summary || allowOffline(name,input)))
     return readSummary('isolated')
-  const cached=['list_courses','list_homework','get_homework_detail','get_homework_deadlines','get_learning_progress','view_homework'].includes(name)
+  const cached=['list_courses','list_homework','get_homework_detail','get_homework_deadlines','get_learning_progress','view_homework','get_homework_questions'].includes(name)
   const execute=async()=>{
     const {jar,binding}=await openSession()
     const cache=cached ? await StudyCache.load(binding) : undefined
     if (summary) return readSummary('host',cache?.data.checkpoint?.reason)
-    const value=await tool.run(new School(jar,undefined,cache),input)
-    if (cache && name!=='view_homework') await cache.save()
+    const value=await tool.run(new School(jar,undefined,cache),input,client)
+    if (cache && name!=='view_homework' && name!=='get_homework_questions') await cache.save()
     if (!isolated && name==='get_homework_deadlines') {
       try {await publishOffline(value)}
       catch {console.error('未能更新离线清单，本次查询仍有效。')}
@@ -72,7 +72,7 @@ async function serve() {
     busy = true
     try {
       const {name,arguments:input={}}=req.params
-      const result=await run(name,input,extra.signal)
+      const result=await run(name,input,'mcp',extra.signal)
       return {content:[{type:'text',text:output(result)},...imageBlocks(result)]}
     } catch(e) {
       return {isError:true,content:[{type:'text',text:message(e)}]}
@@ -117,7 +117,7 @@ async function main(args:string[]) {
     return terminal(action)
   }
   const request=command(args)
-  const data=await run(request.name,request.input,undefined,request.direct)
+  const data=await run(request.name,request.input,'cli',undefined,request.direct)
   console.log(output(data))
   if (Object.hasOwn(submissionTools,request.name)) process.exitCode=resultCode(data)
 }

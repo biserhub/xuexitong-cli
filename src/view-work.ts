@@ -135,7 +135,11 @@ export async function viewWork(s:School,c:Course,a:View) {
     }
     const media=new Map<Element,number>()
     const drafts:({number:number}&ReturnType<typeof draft>)[]=[]
-    const result=questions(html,a.offset,a.limit,page.info.questions,(block,number)=>{
+    const result=questions(html,a.offset,a.limit,page.info.questions,(block,number,images)=>{
+      for (const image of images) {
+        if (media.size>=100) break
+        media.set(image,number)
+      }
       for (const n of elements(block)) {
         if (media.size>=100) break
         if ((n.name==='img' || n.name==='a' || css(n,'attach-iframe')) && questionPart(n) && !insideAnswer(n,block)) media.set(n,number)

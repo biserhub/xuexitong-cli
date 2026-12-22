@@ -23,20 +23,24 @@ export function courseScore(html:string) {
 }
 
 // 题干、选项和题图都不能从草稿、隐藏内容或答案解析中提取。
-function excluded(n:Element) {
+function excluded(n:Element,allowQuestionWrapper=false) {
+  // 已交回看页也用这两个类包裹老师题干。只放行已识别题干和选项的祖先，仍排除反馈子树。
+  const classes=(n.attribs.class??'').split(/\s+/)
+  const blockedAI=classes.some(k=>/aiArea/i.test(k) && !(allowQuestionWrapper && /^(aiArea|aiAreaContent)$/.test(k)))
   return ['input','button','textarea','script','style','noscript','template','select'].includes(n.name) ||
     n.attribs.hidden!==undefined || n.attribs['aria-hidden']==='true' ||
     /display\s*:\s*none|visibility\s*:\s*hidden/i.test(n.attribs.style||'') ||
-    /answer|analysis|score|feedback|aiArea|explain|draft|editor/i.test(n.attribs.class||'') ||
+    blockedAI || /answer|analysis|score|feedback|explain|draft|editor|eidtDiv/i.test(n.attribs.class||'') ||
     n.attribs.contenteditable!==undefined
 }
 
-export function questionPart(node:Element) {
-  for (let n:AnyNode|null=node;n && isTag(n);n=n.parent) if (excluded(n)) return false
+export function questionPart(node:Element,allowQuestionWrapper=false) {
+  for (let n:AnyNode|null=node;n && isTag(n);n=n.parent)
+    if (excluded(n,allowQuestionWrapper && n!==node)) return false
   return true
 }
 
-function questionText(root:Element) {
+function questionText(root:Element,images:Element[]) {
   const stack:AnyNode[]=[root]
   const out:string[]=[]
   let media=0
@@ -46,6 +50,7 @@ function questionText(root:Element) {
     if (isTag(n)) {
       if (excluded(n)) continue
       if (['video','audio','img','iframe','object','svg','embed'].includes(n.name)) {
+        if (n.name==='img') images.push(n)
         media++
         out.push(' [图片或附件] ')
         continue
@@ -60,18 +65,19 @@ function questionText(root:Element) {
 }
 
 export function questions(html:string, offset:number, limit:number, expected:number|null,
-  visit?:(block:Element,number:number)=>void) {
+  visit?:(block:Element,number:number,images:Element[])=>void) {
   const ns=elements(parseDocument(html))
-  let blocks=ns.filter(n=>(css(n,'questionLi') || css(n,'question-item')) && questionPart(n))
-  if (!blocks.length) blocks=ns.filter(n=>(css(n,'mark_name') || css(n,'question-title')) && questionPart(n))
+  let blocks=ns.filter(n=>(css(n,'questionLi') || css(n,'question-item')) && questionPart(n,true))
+  if (!blocks.length) blocks=ns.filter(n=>(css(n,'mark_name') || css(n,'question-title')) && questionPart(n,true))
   const items=blocks.slice(offset,offset+limit).map((block,i)=>{
     const parts=elements(block)
+    const images:Element[]=[]
     const stem=['qtContent','mark_name','question-title','Zy_TItle','questionStem','stem']
-      .map(k=>parts.find(n=>css(n,k)&&questionPart(n))).find(Boolean)
-    const body=stem ? questionText(stem) : {value:'',media:0}
-    const choices=parts.filter(n=>(css(n,'num_option')||css(n,'option-content')||css(n,'optionContent'))&&questionPart(n))
-    const options=choices.slice(0,20).map(questionText)
-    visit?.(block,offset+i+1)
+      .map(k=>parts.find(n=>css(n,k)&&questionPart(n,true))).find(Boolean)
+    const body=stem ? questionText(stem,images) : {value:'',media:0}
+    const choices=parts.filter(n=>(css(n,'num_option')||css(n,'option-content')||css(n,'optionContent'))&&questionPart(n,true))
+    const options=choices.slice(0,20).map(n=>questionText(n,images))
+    visit?.(block,offset+i+1,images)
     const points=byClass(parts,'totalScore')
     return {number:offset+i+1,stem:body.value.slice(0,4000) || null,
       options:options.map(o=>o.value.slice(0,500)), media:body.media+options.reduce((n,v)=>n+v.media,0),
