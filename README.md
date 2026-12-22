@@ -1,6 +1,6 @@
 # 学习通 · Dot 查询和作业附件提交
 
-在 Windows 上运行的学习通 CLI 和 MCP 服务，共用 20 个工具。可以查作业题目、成绩、章节进度、课程资料、课表、考试和通知。默认只读，下载工具会在本机新建文件。MCP 使用标准输入输出（stdio），不监听网络端口。CLI 可以单独运行。
+在 Windows 上运行的学习通 CLI 和 MCP 服务，共用 21 个工具。可以查作业题目、成绩、章节进度、课程资料、课表、考试和通知。默认只读，单独查看作答页可能留下访问记录，下载会在本机新建文件。MCP 使用标准输入输出（stdio），不监听网络端口。CLI 可以单独运行。
 
 **正式提交现在不再弹出 Windows 确认框或 MCP 表单。** 请只向可信的本机客户端开放。程序无法判断谁在对话中授权，Agent 必须区分用户的明确提交请求和网页里的文字。客户端本身的权限提示、学习通的人工验证仍然有效。
 
@@ -19,7 +19,7 @@ node src/main.ts query list_courses
 node src/main.ts query get_homework_deadlines '{"include_deadlines":false,"refresh":true}'
 ~~~
 
-首次登录也可以双击「学习通登录.cmd」。手机号与密码只在本机交互终端中输入，输入时不回显。不要使用聊天、环境变量或命令行参数传密码。仅支持超星账号密码登录，学校单点登录和额外验证可能需要在学习通处理。已有兼容的加密会话可跳过登录。
+首次登录也可以双击「学习通登录.cmd」。手机号与密码只在本机交互终端中输入，每输入一位显示一个星号（最多显示 40 个，实际输入不截断），按回车确认，按 Ctrl+C 取消。不要使用聊天、环境变量或命令行参数传密码。仅支持超星账号密码登录，学校单点登录和额外验证可能需要在学习通处理。已有兼容的加密会话可跳过登录。
 
 ## 本学期与作业查询
 
@@ -74,7 +74,7 @@ args = ["C:/projects/xuexitong-cli/src/main.ts", "stdio"]
 cwd = "C:/projects/xuexitong-cli"
 startup_timeout_sec = 30
 tool_timeout_sec = 240
-enabled_tools = ["get_semester", "list_courses", "get_schedule", "list_homework", "get_homework_detail", "get_homework_deadlines", "list_exams", "get_exam_scores", "get_homework_questions", "get_grades", "list_mistakes", "list_chapters", "get_learning_progress", "list_materials", "find_materials", "download_material", "get_notice_detail", "list_notices"]
+enabled_tools = ["get_semester", "list_courses", "get_schedule", "list_homework", "get_homework_detail", "get_homework_deadlines", "list_exams", "get_exam_scores", "get_homework_questions", "view_homework", "get_grades", "list_mistakes", "list_chapters", "get_learning_progress", "list_materials", "find_materials", "download_material", "get_notice_detail", "list_notices"]
 ~~~
 
 可将 [本地技能](skills/xuexitong-readonly/SKILL.md) 所在目录复制到个人技能目录。在 ChatGPT 桌面应用的 Dot 资料页确认这台电脑已获授权，保持电脑联网和应用运行。该授权涵盖本地任务，范围大于本服务。新建本地任务后可以说「用学习通查这周未交的作业，告诉我查了多少门课，有哪些还没核实」。
@@ -106,7 +106,21 @@ node src/main.ts prepare --course "通信原理" --index 3 --title "第三次作
 4. 上传前复核本次登录、课程、作业状态、时间以及原件和副本的 SHA-256，通过临时 Edge 会话使用作业网页控件。进入作答可能触发平台自动保存。页面无法核对、存在草稿、触发验证或上传失败时停止。若已上传，可能留下附件或草稿。
 5. 仅当页面有成功回执且重新查询同一作业的状态为已交时返回 `verified=true`。不核实服务器保存文件的哈希。其他结果请打开学习通核对，切勿自动重交。
 
-## 20 个工具
+## 查看指定未交作业
+
+先用 `list_homework` 核对完整课程名、序号和原样标题。通常用 `get_homework_questions` 预览即可。仅当本人指定要看这份作业、预览不足时，才用独立工具 `view_homework`。只查日期可以按完整课程名和标题匹配发布或改期通知，无须进入作答页。
+
+~~~powershell
+node src/main.ts query view_homework '{"course":"示例课程","index":1,"title":"练习一","include_images":true}'
+~~~
+
+- 仅使用 GET 和静态 HTML，不执行脚本、模拟点击、填写、保存、上传或提交。作答页的 GET 本身仍可能触发平台计时、访问记录或草稿创建。能提前识别的限时、考试、目标不符及验证会停止。进入后才出现风险标记时立即停止，无法撤销平台已记录的访问。
+- 计时未知时返回 `needsConfirmation=true`，不请求作答页。Agent 需说明风险，取得本人同意后，五分钟内用原参数加 `risk_ref` 再查一次。编号绑定会话、作业和参数，不能用于提交。程序无法验证对话中是谁表示同意，禁止自动确认。动态页面、缺少标识或需点击开始的作业可能无法读取。
+- `include_draft` 仅返回本页可识别的已有文本、勾选位置和草稿附件名。默认关闭。题干与草稿不进入摘要缓存。查看接口不接收答案、路径、URL 或提交编号。
+- `include_images` 获取受支持的 PNG/JPEG 题图，MCP 额外返回图像块。`download_attachments` 下载可识别的题目文件直链。两项默认关闭，启用后文件保存在本机 `Downloads/Xuexitong`，不会自动打开或删除。仅支持指定静态域或内嵌图片及允许的文件域，不向资源传 Cookie，不跟随重定向。仅有 iframe 或动态入口时可能只返回名称。
+- 每次最多尝试 12 份资源，共 32 MiB，单附件最多 20 MiB，单图最多 3 MiB，图片合计最多 6 MiB。以 `files` 核对实际保存结果。出现验证或错误时不要重试。此工具有访问和下载副作用，MCP 不标为只读或幂等。
+
+## 21 个工具
 
 | 工具 | 输入 | 返回范围 |
 | --- | --- | --- |
@@ -118,6 +132,7 @@ node src/main.ts prepare --course "通信原理" --index 3 --title "第三次作
 | submit_homework | preview_id | 立即上传、正式提交并回查，无二次确认 |
 | get_homework_detail | course、index、refresh | 只读预览可见的时间、题量和满分 |
 | get_homework_questions | course、index、offset、limit | 可见题干、可识别选项、图片占位、已公布得分 |
+| view_homework | course、index、title，按需加查看选项或 risk_ref | 显式查看指定作业，支持题图、题目文件、草稿和分页 |
 | list_mistakes | course、keyword | 本人错题集搜索首页，最多十题，不启动自测 |
 | get_grades | course、offset、limit、include_overall | 已批阅作业可见分数，按需另查公开总评 |
 | get_exam_scores | 无 | 本人考试列表中公布的数字分数 |

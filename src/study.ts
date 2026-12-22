@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { School, StopScan } from './http.ts'
+import { viewSchema, viewWork } from './view-work.ts'
 import { setTimeout as pause } from 'node:timers/promises'
 import { AuthError, SafeError, message } from './security.ts'
 import { courseScore, getChapters, mistakeList, questions, workScore } from './learning.ts'
@@ -310,6 +311,11 @@ export const tools = {
     const meta=detail(html,Date.now())
     return {course:c.name,...summary(item),score:workScore(html),fullScore:meta.fullScore,
       ...questions(html,a.offset,a.limit,meta.questions)}
+  }),
+  view_homework:tool('仅本人指定查看某份未交作业时使用完整课程名、列表序号和原题名，可进入普通作答页。include_draft 查看已有草稿，include_images 获取题图，download_attachments 下载题目文件。遇 needsConfirmation 须先询问本人风险，获准后原参数加 risk_ref。不得自动重试、填写或提交。',viewSchema,async(s,a)=>{
+    if (s.cache.data.checkpoint) throw new SafeError('上轮查询中断，请先处理学习通验证。')
+    const [c]=await select(s,a.course,true)
+    return viewWork(s,c,a)
   }),
   get_grades:tool('查询本人单课已批阅作业成绩。需要总评时传 include_overall，未公布不推算。',z.strictObject({
     course,offset,limit,include_overall:z.boolean().default(false)

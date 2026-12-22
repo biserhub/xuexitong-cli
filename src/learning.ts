@@ -22,7 +22,20 @@ export function courseScore(html:string) {
   return next && isTag(next) ? score(text(next)) : null
 }
 
-// 只遍历题干/选项区域。图片不跟随地址，避免请求带签名的资源或触发学习记录。
+// 题干、选项和题图都不能从草稿、隐藏内容或答案解析中提取。
+function excluded(n:Element) {
+  return ['input','button','textarea','script','style','noscript','template','select'].includes(n.name) ||
+    n.attribs.hidden!==undefined || n.attribs['aria-hidden']==='true' ||
+    /display\s*:\s*none|visibility\s*:\s*hidden/i.test(n.attribs.style||'') ||
+    /answer|analysis|score|feedback|aiArea|explain|draft|editor/i.test(n.attribs.class||'') ||
+    n.attribs.contenteditable!==undefined
+}
+
+export function questionPart(node:Element) {
+  for (let n:AnyNode|null=node;n && isTag(n);n=n.parent) if (excluded(n)) return false
+  return true
+}
+
 function questionText(root:Element) {
   const stack:AnyNode[]=[root]
   const out:string[]=[]
@@ -31,9 +44,7 @@ function questionText(root:Element) {
     const n=stack.pop()!
     if (isText(n)) out.push(n.data)
     if (isTag(n)) {
-      if (['input','button','textarea','script','style','noscript','template'].includes(n.name) ||
-          n.attribs.hidden!==undefined || /display\s*:\s*none/i.test(n.attribs.style||'') ||
-          /answer|analysis|score|feedback|aiArea|explain/i.test(n.attribs.class||'')) continue
+      if (excluded(n)) continue
       if (['video','audio','img','iframe','object','svg','embed'].includes(n.name)) {
         media++
         out.push(' [图片或附件] ')
@@ -48,16 +59,19 @@ function questionText(root:Element) {
   return {value:clean(out.join(''),4001),media}
 }
 
-export function questions(html:string, offset:number, limit:number, expected:number|null) {
+export function questions(html:string, offset:number, limit:number, expected:number|null,
+  visit?:(block:Element,number:number)=>void) {
   const ns=elements(parseDocument(html))
-  let blocks=ns.filter(n=>css(n,'questionLi') || css(n,'question-item'))
-  if (!blocks.length) blocks=ns.filter(n=>css(n,'mark_name') || css(n,'question-title'))
+  let blocks=ns.filter(n=>(css(n,'questionLi') || css(n,'question-item')) && questionPart(n))
+  if (!blocks.length) blocks=ns.filter(n=>(css(n,'mark_name') || css(n,'question-title')) && questionPart(n))
   const items=blocks.slice(offset,offset+limit).map((block,i)=>{
     const parts=elements(block)
-    const stem=byClass(parts,'qtContent') ?? byClass(parts,'mark_name') ?? byClass(parts,'question-title')
+    const stem=['qtContent','mark_name','question-title','Zy_TItle','questionStem','stem']
+      .map(k=>parts.find(n=>css(n,k)&&questionPart(n))).find(Boolean)
     const body=stem ? questionText(stem) : {value:'',media:0}
-    const choices=parts.filter(n=>css(n,'num_option')||css(n,'option-content')||css(n,'optionContent'))
+    const choices=parts.filter(n=>(css(n,'num_option')||css(n,'option-content')||css(n,'optionContent'))&&questionPart(n))
     const options=choices.slice(0,20).map(questionText)
+    visit?.(block,offset+i+1)
     const points=byClass(parts,'totalScore')
     return {number:offset+i+1,stem:body.value.slice(0,4000) || null,
       options:options.map(o=>o.value.slice(0,500)), media:body.media+options.reduce((n,v)=>n+v.media,0),

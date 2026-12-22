@@ -5,7 +5,7 @@ import { cachePath, withLock } from './cache.ts'
 import { clearOffline } from './offline.ts'
 import { ticketPath } from './submission.ts'
 import { createInterface } from 'node:readline/promises'
-import { Writable } from 'node:stream'
+import { type Readable, Writable } from 'node:stream'
 import { CookieJar } from 'tough-cookie'
 import { School } from './http.ts'
 import { SafeError, saveSession, sessionPath, message } from './security.ts'
@@ -27,18 +27,39 @@ export async function signIn(s:School, phone:string, password:string) {
     throw new SafeError('超星未确认登录，请在学习通检查账号或额外验证要求。')
 }
 
+// readline 的原始回显始终丢弃，只根据编辑后的长度绘制星号，不输出字符或按键内容。
+export function maskedPrompt(input:Readable,output:Writable) {
+  const sink = new Writable({write(_chunk,_encoding,done){done()}})
+  const rl = createInterface({input,output:sink,terminal:true,historySize:0})
+  const cancel=new AbortController()
+  rl.on('SIGINT',()=>rl.close())
+  rl.on('close',()=>cancel.abort())
+  const ask = async (label:string) => {
+    output.write(label)
+    let shown=0
+    const update=(_value:string|undefined,key:{name?:string})=>{
+      if (cancel.signal.aborted || key.name==='return' || key.name==='enter') return
+      const length=Math.min(40,Array.from(rl.line).length)
+      if (length>shown) output.write('*'.repeat(length-shown))
+      if (length<shown) output.write('\b \b'.repeat(shown-length))
+      shown=length
+    }
+    const answer=rl.question('',{signal:cancel.signal})
+    input.on('keypress',update)
+    try {return await answer}
+    catch {throw new SafeError('输入已取消。')}
+    finally {
+      input.off('keypress',update)
+      output.write('\n')
+    }
+  }
+  return {ask,close:()=>rl.close()}
+}
+
 export async function terminal(action:'signin'|'signout'|'clear-cache') {
   if (!process.stdin.isTTY || !process.stdout.isTTY || process.platform !== 'win32')
     throw new SafeError('请在 Windows 本机交互终端中操作，不接受管道或命令行凭据。')
-  const sink = new Writable({write(_chunk,_encoding,done){done()}})
-  const rl = createInterface({input:process.stdin,output:sink,terminal:true,historySize:0})
-  rl.on('SIGINT',()=>rl.close())
-  const ask = async (label:string) => {
-    process.stdout.write(label)
-    const result = await rl.question('')
-    process.stdout.write('\n')
-    return result
-  }
+  const {ask,close}=maskedPrompt(process.stdin,process.stdout)
   try {
     await mkdir(dirname(sessionPath()),{recursive:true})
     if (action!=='signin') {
@@ -54,12 +75,13 @@ export async function terminal(action:'signin'|'signout'|'clear-cache') {
       }
       return
     }
-    console.log('仅向超星登录接口提交凭据。输入不回显，只保存加密会话。')
+    console.log('手机号和密码输入时显示星号，按回车确认，按 Ctrl+C 取消。仅向超星登录接口提交，只保存加密会话。')
     const s = new School(new CookieJar())
     {
-      const phone = (await ask('手机号：')).trim()
+      const phone = (await ask('手机号：')).trim().replace(/[０-９]/g,n=>String(n.charCodeAt(0)-0xff10))
+      if (!phone) throw new SafeError('未输入手机号，已取消。')
       const password = await ask('学习通密码：')
-      if (!phone || !password) throw new SafeError('输入不完整，已取消。')
+      if (!password) throw new SafeError('未输入密码，已取消。')
       await signIn(s,phone,password)
     }
     for (;;) {
@@ -79,5 +101,9 @@ export async function terminal(action:'signin'|'signout'|'clear-cache') {
           throw new SafeError('未保存本次登录。')
       }
     }
-  } finally { rl.close() }
+  } finally {
+    close()
+    // Windows 控制台可能仍有挂起的读取，结束问答后不再让它阻止 CLI 退出。
+    process.stdin.unref()
+  }
 }

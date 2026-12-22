@@ -1,5 +1,7 @@
 import { request } from 'node:https'
 import { CookieJar } from 'tough-cookie'
+import { parseDocument } from 'htmlparser2'
+import { workVerification } from './parse.ts'
 import { StudyCache } from './cache.ts'
 import { SafeError, AuthError, hosts } from './security.ts'
 
@@ -20,6 +22,8 @@ export const endpoints = {
   notices:'https://notice.chaoxing.com/pc/notice/getNoticeList'
 } as const
 type Route = keyof typeof endpoints | 'detail'
+const workPage='https://mooc1.chaoxing.com/mooc-ans/mooc2/work/dowork'
+type ViewGuard=(url:URL,entering:boolean)=>void
 const allowed: Partial<Record<Route,string[]>> = {
   middle:[endpoints.middle, 'https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stu'],
   detail:['/mooc-ans/mooc2/work/task','/mooc2/work/task','/mooc-ans/mooc2/work/preview','/mooc-ans/mooc2/work/view']
@@ -30,14 +34,19 @@ type Reply = {status:number, body:string, location?:string, cookies?:string[]}
 export type Transport = (url:URL, headers:Params, body?:string) => Promise<Reply>
 export class StopScan extends SafeError {}
 
-export function check(route:Route, url:URL) {
+function checkAddress(url:URL) {
   const key = url.origin + url.pathname
   if (url.protocol !== 'https:' || !hosts.has(url.hostname) || url.port || url.username ||
       url.password || url.hash || url.href.length > 16384) throw new SafeError('拒绝非授权地址')
   if (key === 'https://passport2.chaoxing.com/login') throw new AuthError()
   if (/\/antispiderShowVerify\.ac$/i.test(url.pathname))
     throw new StopScan('学习通要求人工验证，本轮已停止。请在学习通完成验证后再查询。')
-  if (route === 'detail' && key === 'https://mooc1.chaoxing.com/mooc-ans/mooc2/work/dowork')
+  return key
+}
+
+export function check(route:Route, url:URL) {
+  const key=checkAddress(url)
+  if (route === 'detail' && key === workPage)
     throw new SafeError('需进入作答页，已跳过')
   const paths = allowed[route] ?? (route === 'detail' ? [] : [endpoints[route]])
   if (!paths.includes(key))
@@ -91,9 +100,20 @@ export class School {
     return this.exchange('detail',new URL(link))
   }
 
-  private async exchange(route:Route, url:URL, body?:string):Promise<string> {
+  // 仅显式查看工具使用。保留原详情和批量查询的逐跳限制，不执行页面脚本或表单。
+  async viewWork(link:string,guard:ViewGuard) {
+    if (!link || /[\\\x00-\x20]/.test(link)) throw new SafeError('作业链接不可用。')
+    return this.exchange('detail',new URL(link),undefined,guard)
+  }
+
+  private async exchange(route:Route, url:URL, body?:string,guard?:ViewGuard):Promise<string> {
+    let entered=false
     for (let hop=0; hop<5; hop++) {
-      check(route,url)
+      const entering=!!guard && route==='detail' && body===undefined && checkAddress(url)===workPage
+      if (!entering) check(route,url)
+      if (entered) throw new SafeError('作答页再次跳转，已停止。请在学习通核对状态。')
+      guard?.(url,entering)
+      entered=entering
       if (Date.now() > this.until) throw new StopScan('本轮查询超时，请缩小课程范围。')
       const headers:Params = {
         'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/118.0.0.0 Safari/537.36',
@@ -118,7 +138,11 @@ export class School {
       if (response.status === 401) throw new AuthError()
       if (response.status === 429 || response.status === 403)
         throw new StopScan('平台限制访问，本轮已停止。请稍后核对。')
-      if (/访问过于频繁|请完成(?:人机)?验证|9010.{0,80}验证码|<title[^>]*>\s*(?:安全验证|访问验证)/i.test(response.body))
+      if (/访问过于频繁|9010.{0,80}验证码|<title[^>]*>\s*(?:安全验证|访问验证)/i.test(response.body))
+        throw new StopScan('学习通要求验证或暂时限制访问，本轮已停止。')
+      if (route==='detail' || route==='homework') {
+        if (workVerification(parseDocument(response.body),route==='detail')) throw new StopScan('学习通要求人工验证，已停止。')
+      } else if (/请完成(?:人机)?验证/.test(response.body))
         throw new StopScan('学习通要求验证或暂时限制访问，本轮已停止。')
       if (response.status !== 200) throw new SafeError('学习通 HTTP ' + response.status)
       if (route !== 'login' && /<title[^>]*>\s*(?:用户登录|登录|超星登录)/i.test(response.body))

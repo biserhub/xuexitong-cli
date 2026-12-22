@@ -112,12 +112,21 @@ export function checkFileUrl(url:URL) {
 
 const maxBytes=100*1024*1024
 // CDN 独立连接，无 Cookie、无二次跳转。失败时不转发任何地址或响应。
-function fetchFile(url:URL) {
-  checkFileUrl(url)
+export function checkPicture(url:URL) {
+  if (!['https://p.ananas.chaoxing.com','https://p.chaoxing.com','https://image.chaoxing.com'].includes(url.origin) ||
+      url.username || url.password || url.hash || url.href.length>4096 ||
+      !/^\/star\d?\/(?:origin|original|[0-9]+(?:_[0-9]+)?)\/[a-zA-Z0-9_-]{8,128}(?:\.(?:jpg|jpeg|png))?$/i.test(url.pathname))
+    throw new SafeError('题图地址不在允许范围内。')
+}
+
+export function fetchFile(url:URL,picture=false) {
+  if (picture) checkPicture(url)
+  else checkFileUrl(url)
   return new Promise<import('node:http').IncomingMessage>((resolve,reject)=>{
     const req=request(url,{signal:AbortSignal.timeout(90000),
       headers:{Referer:'https://pan-yz.chaoxing.com/','Accept-Encoding':'identity'}},res=>{
       if (res.statusCode!==200 || /html|json|xml\b/i.test(res.headers['content-type']||'') ||
+          (picture && !/^image\/(png|jpeg)(?:;|$)/i.test(res.headers['content-type']||'')) ||
           Number(res.headers['content-length'])>maxBytes || res.headers['content-encoding']) {
         res.destroy()
         reject(new StopScan('文件响应异常、被限制或超过 100 MiB，已停止下载。'))

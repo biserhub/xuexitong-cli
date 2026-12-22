@@ -10,11 +10,11 @@ export function clean(s:unknown, limit=140):string {
     .replace(/\s+/g,' ').trim().slice(0,limit)
 }
 
-function walk(root:AnyNode, visit:(node:AnyNode)=>void) {
+function walk(root:AnyNode, visit:(node:AnyNode)=>void, skip?:(node:Element)=>boolean) {
   const stack = [root]
   while (stack.length) {
     const n = stack.pop()!
-    if (isTag(n) && ['script','style','noscript','template'].includes(n.name)) continue
+    if (isTag(n) && (['script','style','noscript','template'].includes(n.name) || skip?.(n))) continue
     visit(n)
     if (hasChildren(n)) for (let i=n.children.length-1; i>=0; i--) stack.push(n.children[i])
   }
@@ -31,6 +31,31 @@ export function text(n:AnyNode) {
   return values.join(' ').replace(/\s+/g,' ').trim()
 }
 export const plain = (html:string) => text(parseDocument(html))
+
+// 静态作业页经常预置验证弹窗。只忽略明确隐藏的节点及其子树。
+// 不猜测外部样式表、类名或 aria-hidden 对视觉呈现的影响；冲突声明按可能可见处理。
+function hiddenPanel(node:Element) {
+  const {hidden,style=''}=node.attribs
+  if (hidden!==undefined) return true
+  if (!style) return false
+  const declarations=style.toLowerCase().split(';').map(s=>s.trim())
+  const displays=declarations.filter(s=>/^display\s*:/.test(s))
+  const visibility=declarations.filter(s=>/^visibility\s*:/.test(s))
+  return (displays.length>0 && displays.every(s=>/^display\s*:\s*none\s*(!\s*important)?$/.test(s))) ||
+    (visibility.length>0 && visibility.every(s=>/^visibility\s*:\s*hidden\s*(!\s*important)?$/.test(s)))
+}
+
+export function workVerification(doc:AnyNode,detail:boolean) {
+  const fragments:string[]=[]
+  let mask=false
+  walk(doc,n=>{
+    if (isTag(n) && css(n,'verify-mask')) mask=true
+    if (isText(n)) fragments.push(n.data)
+  },hiddenPanel)
+  const prompt=fragments.join('').replace(/\s/g,'')
+  return mask || /请完成(?:人机)?验证/.test(prompt) ||
+    (detail && /请滑动滑块|安全验证|请输入验证码|人机验证/.test(prompt))
+}
 
 export type Course = {name:string, teacher:string, courseid:string, clazzid:string, cpi:string}
 export function courses(html:string) {
@@ -68,11 +93,25 @@ export function signatures(html:string) {
   return {enc,openc:field('openc'),stuenc:field('enc')}
 }
 
-export type Work = {title:string,status:string,link:string,index:number}
+export type Work = {title:string,status:string,link:string,index:number,entryInfo?:string,untimed?:boolean}
+export function timingFlag(key:string,value:string) {
+  return /^(?:data)?(?:is)?(?:exam|timelimit|limittime|timed|countdown|duration|timelong)$/i.test(key.replace(/[-_]/g,'')) &&
+    !/^(0|false)$/i.test(value)
+}
+export function hasTimingFlag(nodes:Element[]) {
+  return nodes.some(n=>Object.entries(n.attribs).some(([key,v])=>timingFlag(key,v)) ||
+    (n.name==='input' && [n.attribs.name,n.attribs.id].some(k=>k && timingFlag(k,n.attribs.value||''))))
+}
+export function untimedLabel(n:Element) {
+  return ['span','p','li','div'].includes(n.name) && n.children.every(isText) &&
+    /^(?:(?:作答|答题)时长[：:]\s*)?(?:不限时|不计时|无时间限制|无作答时长限制)$/.test(text(n)) &&
+    n.attribs.hidden===undefined && n.attribs['aria-hidden']!=='true' &&
+    !/hidden|display\s*:\s*none/i.test((n.attribs.style||'')+' '+(n.attribs.class||''))
+}
 export function works(html:string) {
   const doc = parseDocument(html)
   const nodes = elements(doc)
-  if (/没有此页面访问权限|请完成验证|访问过于频繁/.test(text(doc))) throw new SafeError('平台限制访问')
+  if (/没有此页面访问权限|访问过于频繁/.test(text(doc)) || workVerification(doc,false)) throw new SafeError('平台限制访问')
   const progress = nodes.filter(n=>n.name==='span').map(n=>text(n).match(/^(\d+)\s*\/\s*(\d+)$/)).find(Boolean)
   const items:Work[] = []
   for (const item of nodes.filter(n=>n.name==='li' && /\bgoTask\s*\(/.test(n.attribs.onclick ?? ''))) {
@@ -84,7 +123,10 @@ export function works(html:string) {
     if (!link.startsWith('https://')) {
       try { link = decodeURIComponent(link) } catch { link = '' }
     }
-    items.push({title:clean(text(title)), status:clean(text(status),30) || '状态未知', link, index:items.length+1})
+    // 仅供查看前判断限时风险，不保存到列表缓存或返回页面原文。
+    const entryInfo=hasTimingFlag(parts) ? '限时或考试' : text(item)
+    const untimed=parts.some(n=>n!==title && n.parent===item && untimedLabel(n))
+    items.push({title:clean(text(title)), status:clean(text(status),30) || '状态未知', link, index:items.length+1,entryInfo,untimed})
   }
   if ((progress && +progress[2] !== items.length) ||
       (!items.length && !progress && !/暂无(?:相关|任何)?作业|没有作业/.test(text(doc))))
